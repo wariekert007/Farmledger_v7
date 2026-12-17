@@ -5,7 +5,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var I18N = window.FL_I18N;
   var FX = window.FX;
   var app = document.getElementById('app');
@@ -14,7 +14,7 @@
   var TAB = 'home';      // current main tab
   var V = 'home';        // current view (a tab, or a sub view: form, reports, settings)
   var F = null;          // state for the current form / sub view
-  var LS = { money: { ym: null, dir: 'all' }, fuel: { ym: null }, rain: { n: 30 }, diary: { n: 20, q: '' }, stock: { n: 15 }, health: { n: 10 }, workdays: { n: 15 }, cash: { ym: null }, bank: { ym: null } };
+  var LS = { money: { ym: null, dir: 'all' }, fuel: { ym: null }, rain: { n: 30 }, diary: { n: 20, q: '' }, stock: { n: 15 }, health: { n: 10 }, ops: { n: 15 }, workdays: { n: 15 }, cash: { ym: null }, bank: { ym: null } };
   var confirmKey = '';   // "tap again" confirmations
 
   /* ================================================================ */
@@ -23,7 +23,8 @@
   var TYPES = [
     { k: 'beef', animal: 1 }, { k: 'dairy', animal: 1 }, { k: 'sheep', animal: 1 }, { k: 'goats', animal: 1 },
     { k: 'pigs', animal: 1 }, { k: 'poultry', animal: 1 }, { k: 'game', animal: 1 },
-    { k: 'grain', crop: 1 }, { k: 'veg', crop: 1 }, { k: 'fruit', crop: 1 }, { k: 'fodder', crop: 1 }, { k: 'other' }
+    { k: 'grain', crop: 1 }, { k: 'veg', crop: 1 }, { k: 'fruit', crop: 1, tree: 1 }, { k: 'citrus', crop: 1, tree: 1 }, { k: 'vines', crop: 1, tree: 1 },
+    { k: 'fodder', crop: 1 }, { k: 'other' }
   ];
   var CATS = {
     'in': [
@@ -45,16 +46,23 @@
   var STOCK_SIGN = { born: 1, bought: 1, sold: -1, died: -1, slaughter: -1, lost: -1 };
   var JOBS = ['plough', 'plant', 'spray', 'fert', 'harvest', 'bale', 'cart', 'feed', 'pump', 'roads', 'fence', 'generator', 'other'];
   var HEALTH_TYPES = ['sick', 'dose', 'vacc', 'dip', 'other'];
-  var CAMP_KINDS = ['camp', 'land', 'other'];
+  var CAMP_KINDS = ['camp', 'land', 'block', 'other'];
   var PAYS = ['cash', 'eft', 'card'];
   var CASH_TYPES = ['bank', 'draw', 'count'];
-  var UNITS = ['t', 'kg', 'bales', 'bags'];
+  var UNITS = ['t', 'kg', 'bins', 'bales', 'bags'];
   var CROP_SUGG = {
     grain: ['maize', 'wheat', 'soy', 'sunflower', 'sorghum'],
     fodder: ['lucerne', 'oats', 'teff', 'ryegrass', 'silage'],
     veg: ['potatoes', 'cabbage', 'tomatoes', 'onions'],
-    fruit: ['citrus', 'apples', 'grapes', 'macadamias']
+    fruit: ['apples', 'pears', 'peaches', 'macadamias'],
+    citrus: ['oranges', 'naartjies', 'lemons', 'grapefruit'],
+    vines: ['wine_grapes', 'table_grapes', 'raisins']
   };
+  // Field work on a land or block. TILL asks for the implement; spray and fert ask for product and rate.
+  var OPS = ['plough', 'disc', 'rip', 'harrow', 'plant', 'spray', 'fert', 'irrigate', 'prune', 'thin', 'mow', 'harvest', 'other'];
+  var TILL = { plough: 1, disc: 1, rip: 1, harrow: 1, plant: 1, mow: 1 };
+  var MACH_KINDS = ['veh', 'impl', 'mach'];
+  var SV_TYPES = ['service', 'repair'];
 
   /* ================================================================ */
   /* Language                                                          */
@@ -184,7 +192,7 @@
       settings: { setup: false, lang: lang, farm: '', owner: '', types: [], vat: false, vatRate: 15, vatNo: '',
                   yearEnd: 2, rainStart: 7, remind: true, remindTime: '18:00', cats: { 'in': [], out: [] }, lastBackup: '' },
       money: [], fuel: [], rain: [], diary: [], crops: [], stock: [],
-      fuse: [], camps: [], health: [], recur: [], workers: [], workdays: [], cashmoves: []
+      fuse: [], camps: [], health: [], recur: [], workers: [], workdays: [], cashmoves: [], ops: [], machines: [], services: []
     };
   }
   function normalise(d) {
@@ -196,9 +204,10 @@
     d.app = 'FarmLedger'; d.v = 1;
     return d;
   }
-  var LISTS = ['money', 'fuel', 'rain', 'diary', 'crops', 'stock', 'fuse', 'camps', 'health', 'recur', 'workers', 'workdays', 'cashmoves'];
+  var LISTS = ['money', 'fuel', 'rain', 'diary', 'crops', 'stock', 'fuse', 'camps', 'health', 'recur', 'workers', 'workdays', 'cashmoves', 'ops', 'machines', 'services'];
   var COLL = { money: 'money', fuel: 'fuel', rain: 'rain', diary: 'diary', crop: 'crops', stock: 'stock',
-               fuse: 'fuse', camp: 'camps', health: 'health', recur: 'recur', worker: 'workers', workday: 'workdays', cashmove: 'cashmoves' };
+               fuse: 'fuse', camp: 'camps', health: 'health', recur: 'recur', worker: 'workers', workday: 'workdays', cashmove: 'cashmoves',
+               op: 'ops', machine: 'machines', service: 'services' };
 
   /* ================================================================ */
   /* Helpers                                                           */
@@ -259,6 +268,7 @@
   }
   function hasAnimals() { return D.settings.types.some(function (k) { return TYPES.some(function (x) { return x.k === k && x.animal; }); }); }
   function hasCrops() { return D.settings.types.some(function (k) { return TYPES.some(function (x) { return x.k === k && x.crop; }); }); }
+  function treeTypes() { return TYPES.filter(function (x) { return x.tree && D.settings.types.indexOf(x.k) > -1; }).map(function (x) { return x.k; }); }
   function animalTypes() {
     var list = TYPES.filter(function (x) { return x.animal && D.settings.types.indexOf(x.k) > -1; }).map(function (x) { return x.k; });
     D.stock.forEach(function (s) { if (list.indexOf(s.an) < 0) list.push(s.an); });
@@ -325,20 +335,24 @@
     });
     return c;
   }
-  function summary(from, to) {
+  // Report filter: flt = { dir: 'all'|'in'|'out', pay: 'all'|'cash'|'eft'|'card' }. Only money and fuel purchases are filtered.
+  function passes(flt, dir, pay) {
+    return !flt || ((flt.dir === 'all' || flt.dir === dir) && (flt.pay === 'all' || flt.pay === pay));
+  }
+  function summary(from, to, flt) {
     var s = { inT: 0, outT: 0, fuelT: 0, vatOut: 0, vatIn: 0, cin: {}, cout: {}, br: {},
               dL: 0, dAmt: 0, dFarm: 0, pL: 0, pAmt: 0, rain: 0, rainM: {}, rainDays: 0,
-              money: [], fuel: [], rainL: [], diary: [], stock: [], crops: [],
+              money: [], fuel: [], rainL: [], diary: [], stock: [], crops: [], ops: [], services: [],
               fuse: [], uD: 0, uP: 0, byMach: {}, byJob: {}, health: [], workdays: [], dayPay: {}, inPay: {}, outPay: {} };
     D.money.forEach(function (m) {
-      if (!inRange(m.date, from, to)) return;
+      if (!inRange(m.date, from, to) || !passes(flt, m.dir, m.pay)) return;
       s.money.push(m);
       var b = s.br[m.br || 'general'] || (s.br[m.br || 'general'] = { 'in': 0, out: 0 });
       if (m.dir === 'in') { s.inT += m.amt; s.cin[m.cat] = (s.cin[m.cat] || 0) + m.amt; s.vatOut += m.vat || 0; b['in'] += m.amt; s.inPay[m.pay || ''] = (s.inPay[m.pay || ''] || 0) + m.amt; }
       else { s.outT += m.amt; s.cout[m.cat] = (s.cout[m.cat] || 0) + m.amt; s.vatIn += m.vat || 0; b.out += m.amt; s.outPay[m.pay || ''] = (s.outPay[m.pay || ''] || 0) + m.amt; }
     });
     D.fuel.forEach(function (f) {
-      if (!inRange(f.date, from, to)) return;
+      if (!inRange(f.date, from, to) || !passes(flt, 'out', f.pay)) return;
       s.fuel.push(f);
       s.fuelT += f.amt; s.vatIn += f.vat || 0; s.outPay[f.pay || ''] = (s.outPay[f.pay || ''] || 0) + f.amt;
       if (f.kind === 'petrol') { s.pL += f.l; s.pAmt += f.amt; }
@@ -369,6 +383,8 @@
       s.byJob[jk] = (s.byJob[jk] || 0) + u.l;
     });
     D.health.forEach(function (h) { if (inRange(h.date, from, to)) s.health.push(h); });
+    D.ops.forEach(function (o) { if (inRange(o.date, from, to)) s.ops.push(o); });
+    D.services.forEach(function (x) { if (inRange(x.date, from, to)) s.services.push(x); });
     D.workdays.forEach(function (w) {
       if (!inRange(w.date, from, to)) return;
       s.workdays.push(w);
@@ -377,7 +393,7 @@
         x.days += p.d; x.amt += p.d * p.rate; if (p.paid) x.paid += p.d * p.rate;
       });
     });
-    ['money', 'fuel', 'rainL', 'diary', 'stock', 'fuse', 'health', 'workdays'].forEach(function (k) { s[k].sort(byDateAsc); });
+    ['money', 'fuel', 'rainL', 'diary', 'stock', 'fuse', 'health', 'workdays', 'ops', 'services'].forEach(function (k) { s[k].sort(byDateAsc); });
     s.outAll = s.outT + s.fuelT;
     s.net = s.inT - s.outAll;
     return s;
@@ -388,7 +404,7 @@
     D.money.forEach(function (m) { if (m.camp === c.id && inRange(m.date, from, to)) { if (m.dir === 'in') x.inT += m.amt; else x.outT += m.amt; } });
     D.fuse.forEach(function (u) { if (u.camp === c.id && inRange(u.date, from, to)) x.fuseL += u.l; });
     D.rain.forEach(function (r) { if (r.g && r.g.toLowerCase() === nm && inRange(r.date, from, to)) { x.rain += r.mm; x.rainN++; } });
-    D.crops.forEach(function (cr) { if (cr.camp === c.id || (cr.field && cr.field.toLowerCase() === nm)) x.crops.push(cr); });
+    D.crops.forEach(function (cr) { if (cr.camp === c.id || (cr.lands || []).indexOf(c.id) > -1 || (cr.field && cr.field.toLowerCase() === nm)) x.crops.push(cr); });
     D.stock.forEach(function (st) { if (st.ev === 'moved' && st.camp === c.id) x.moves.push(st); });
     x.moves.sort(byDateDesc);
     x.crops.sort(function (a, b) { return (b.planted || '').localeCompare(a.planted || ''); });
@@ -452,6 +468,41 @@
     var o = {};
     D.workdays.forEach(function (wd) { wd.people.forEach(function (p) { if (!p.paid) { var x = o[p.w] || (o[p.w] = { days: 0, amt: 0 }); x.days += p.d; x.amt += p.d * p.rate; } }); });
     return o;
+  }
+  // Litres on the farm: fuel bought for farm use minus fuel logged as used (road fuel goes straight into vehicles)
+  function fuelOnFarm(kind, exceptId) {
+    var l = 0;
+    D.fuel.forEach(function (f) { if (f.kind === kind && f.use === 'farm') l += f.l; });
+    D.fuse.forEach(function (u) { if (u.kind === kind && u.id !== exceptId) l -= u.l; });
+    return r2(l);
+  }
+  function opLabel(k) { return t('op_' + k); }
+  function campLabel(c) { return c.name + (c.ha ? ' (' + fmtNum(c.ha, c.ha % 1 ? 1 : 0) + ' ha)' : ''); }
+  function blockAge(c) { return c.pyear ? new Date().getFullYear() - c.pyear : null; }
+  // Sprays whose withholding period has not ended yet
+  function sprayHolds() {
+    var tdy = today();
+    return D.ops.filter(function (o) { return o.type === 'spray' && o.wd > 0 && addDays(o.date, o.wd) > tdy; })
+      .map(function (o) { return { o: o, until: addDays(o.date, o.wd) }; }).sort(function (a, b) { return b.until.localeCompare(a.until); });
+  }
+  // A spray on one of these lands whose withholding period covers this harvest date
+  function sprayBlocking(landIds, date) {
+    if (!date) return null;
+    return D.ops.filter(function (o) {
+      return o.type === 'spray' && o.wd > 0 && landIds.indexOf(o.camp) > -1 && o.date <= date && addDays(o.date, o.wd) > date;
+    }).sort(function (a, b) { return addDays(b.date, b.wd).localeCompare(addDays(a.date, a.wd)); })[0] || null;
+  }
+  function machineById(id) { return D.machines.filter(function (m) { return m.id === id; })[0]; }
+  function machineName(id) { var m = machineById(id); return m ? m.name : '?'; }
+  function machineNames(kinds) {
+    return D.machines.filter(function (m) { return kinds.indexOf(m.mkind) > -1; }).map(function (m) { return m.name; }).sort();
+  }
+  // Latest service per machine with a next date that is due within `days` (or overdue)
+  function dueServices(days) {
+    var lim = addDays(today(), days), last = {};
+    D.services.forEach(function (s) { var p = last[s.mach]; if (!p || s.date > p.date || (s.date === p.date && (s.ts || 0) > (p.ts || 0))) last[s.mach] = s; });
+    return Object.keys(last).map(function (k) { return last[k]; }).filter(function (s) { return s.next && s.next <= lim && machineById(s.mach); })
+      .sort(function (a, b) { return a.next.localeCompare(b.next); });
   }
 
   /* ================================================================ */
@@ -592,6 +643,7 @@
       case 'farm': return farmScreen();
       case 'form': return formScreen();
       case 'camp': return campScreen();
+      case 'machine': return machineScreen();
       case 'workers': return workersScreen();
       case 'pending': return pendingScreen();
       case 'cash': return cashScreen();
@@ -617,6 +669,7 @@
     if (V === 'settings') return t('settings');
     if (V === 'form') return t((F.id ? 'edit_' : 'new_') + F.kind + (F.kind === 'money' || F.kind === 'recur' ? '_' + F.dir : '') + (F.kind === 'health' ? '_' + F.type : ''));
     if (V === 'camp') { var c = campById(F.id); return c ? c.name : t('camps'); }
+    if (V === 'machine') { var mc = machineById(F.id); return mc ? mc.name : t('machinery'); }
     if (V === 'workers') return t('day_workers');
     if (V === 'pending') return t('slips_needed');
     if (V === 'cash') return t('cash_tracker');
@@ -674,17 +727,14 @@
         '<button class="secondary small" data-act="backup">' + esc(t('backup_now')) + '</button></div>';
     }
     h += alertsHtml();
+    // No money on the home page: income, expenses and amounts live under Financial
     h += '<div class="quick">' +
-      qa('money', 'in', IC.plus, t('q_income'), 'g') + qa('money', 'out', IC.minus, t('q_expense'), 'r') +
       qa('fuel', '', IC.fuel, t('q_fuel')) + qa('fuse', '', IC.tractor, t('q_fuse')) + qa('rain', '', IC.rain, t('q_rain'), 'b') + qa('diary', '', IC.diary, t('q_diary')) +
       (hasAnimals() ? qa('stock', '', IC.cow, t('q_stock')) + qa('health', '', IC.med, t('q_health'), 'r', 'sick') : '') +
-      (hasCrops() ? qa('crop', '', IC.sprout, t('q_crop')) : '') +
+      (hasCrops() ? qa('crop', '', IC.sprout, t('q_crop')) + qa('op', '', IC.map, t('q_op')) : '') +
       '</div>';
 
     h += '<div class="grid">';
-    h += '<div class="card tap" data-act="tab" data-tab="money"><div class="row"><span class="step">' + esc(ymLabel(ym)) + '</span><span class="pill">' + esc(t('tab_money')) + '</span></div>' +
-      '<div class="stats">' + stat(t('income'), fmtR(m.inT), 'pos') + stat(t('expenses_incl_fuel'), fmtR(m.outAll), 'neg') +
-      stat(t('net'), fmtR(m.net), m.net >= 0 ? 'pos' : 'neg') + '</div></div>';
 
     var season = summary(rainSeason(), '');
     var lastRain = D.rain.slice().sort(byDateDesc).filter(function (r) { return r.mm > 0; })[0];
@@ -693,7 +743,7 @@
       stat(t('last_rain'), lastRain ? esc(shortDate(lastRain.date)) : '–') + '</div></div>';
 
     h += '<div class="card tap" data-act="tab" data-tab="fuel"><div class="row"><span class="step">' + esc(t('fuel_month')) + '</span><span class="pill">' + esc(t('tab_fuel')) + '</span></div>' +
-      '<div class="stats">' + stat(t('diesel'), fmtL(m.dL)) + stat(t('petrol'), fmtL(m.pL)) + stat(t('spent'), fmtR(m.fuelT)) + '</div></div>';
+      '<div class="stats">' + stat(t('diesel'), fmtL(m.dL)) + stat(t('petrol'), fmtL(m.pL)) + onFarmStat() + '</div></div>';
 
     if (hasAnimals()) {
       var hc = herd(), an = animalTypes();
@@ -711,16 +761,20 @@
     h += '</div>';
 
     var recent = [].concat(
-      D.money.map(function (x) { return { k: 'money', x: x }; }), D.fuel.map(function (x) { return { k: 'fuel', x: x }; }),
+      D.fuel.map(function (x) { return { k: 'fuel', x: x }; }), D.fuse.map(function (x) { return { k: 'fuse', x: x }; }),
       D.rain.map(function (x) { return { k: 'rain', x: x }; }), D.diary.map(function (x) { return { k: 'diary', x: x }; }),
-      D.stock.map(function (x) { return { k: 'stock', x: x }; })
+      D.stock.map(function (x) { return { k: 'stock', x: x }; }), D.ops.map(function (x) { return { k: 'op', x: x }; })
     ).sort(function (a, b) { return (b.x.ts || 0) - (a.x.ts || 0); }).slice(0, 6);
     h += '<div class="card"><strong>' + esc(t('recent')) + '</strong>';
     if (!recent.length) h += '<p class="muted" style="margin:8px 0 0">' + esc(t('recent_empty')) + '</p>';
-    else h += '<div class="list">' + recent.map(function (r) { return itemHtml(r.k, r.x, true); }).join('') + '</div>';
+    else h += '<div class="list">' + recent.map(function (r) { return itemHtml(r.k, r.x, true, true); }).join('') + '</div>';
     h += '</div>';
     h += '<p class="muted center foot">' + esc(t('stored_here')) + '</p>';
     app.innerHTML = h;
+  }
+  function onFarmStat() {
+    var d = fuelOnFarm('diesel');
+    return stat(t('on_farm') + ' (' + t('diesel').toLowerCase() + ')', esc(fmtL(d)), d < 0 ? 'neg' : '');
   }
   function qa(kind, dir, icon, label, color, type) {
     return '<button class="qa' + (color ? ' ' + color : '') + '" data-act="new" data-kind="' + kind + '"' + (dir ? ' data-dir="' + dir + '"' : '') +
@@ -728,7 +782,7 @@
   }
   function alertsHtml() {
     var rows = [], sick = sickNow(), due = dueTreatments(7), wd = withdrawals(), np = needPhoto(), owed = owedByWorker();
-    var owedN = Object.keys(owed).length, owedR = Object.keys(owed).reduce(function (s, k) { return s + owed[k].amt; }, 0), tdy = today();
+    var owedN = Object.keys(owed).length, tdy = today(), sh = sprayHolds();
     if (sick.length) rows.push(['tab', 'farm', IC.heart, t('alert_sick', { n: sick.length }), sick.slice(0, 3).map(function (h) { return h.who; }).join(', '), 'r']);
     due.forEach(function (h) {
       rows.push(['edit', 'health', IC.med, h.type === 'sick' ? t('alert_followup', { who: h.who || animalLabel(h.an) }) :
@@ -737,17 +791,28 @@
     });
     if (wd.length) rows.push(['tab', 'farm', IC.alert, t('alert_withdrawal', { n: wd.length }),
       wd.slice(0, 2).map(function (x) { return animalLabel(x.h.an) + ' – ' + t('until', { d: shortDate(x.until) }); }).join(' · '), 'r']);
+    if (sh.length) {
+      var shLands = uniq(sh.map(function (x) { return campName(x.o.camp); }), 99);
+      rows.push(['tab', 'farm', IC.alert, t('alert_withhold', { n: shLands.length }),
+        sh.slice(0, 2).map(function (x) { return campName(x.o.camp) + ' – ' + t('until', { d: shortDate(x.until) }); }).join(' · '), 'r']);
+    }
+    dueServices(7).forEach(function (sv) {
+      var over = sv.next < tdy;
+      rows.push(['machine', sv.mach, IC.tractor, t(over ? 'alert_service_over' : 'alert_service', { m: machineName(sv.mach) }), shortDate(sv.next), over ? 'r' : '']);
+    });
     if (np.length) rows.push(['pending', '', IC.cam, t('alert_photos', { n: np.length }), t('alert_photos_sub'), '']);
-    if (owedN) rows.push(['workers', '', IC.people, t('alert_owed', { r: fmtR(owedR) }), t('alert_owed_sub', { n: owedN }), '']);
+    // no rand amount here: money stays under Financial
+    if (owedN) rows.push(['workers', '', IC.people, t('alert_owed_n', { n: owedN }), t('alert_owed_where'), '']);
     if (!rows.length) return '';
     return '<div class="card alerts">' + rows.map(function (r) {
-      var attrs = r[0] === 'tab' ? 'data-act="tab" data-tab="' + r[1] + '"' : r[0] === 'edit' ? 'data-act="edit" data-kind="' + r[1] + '" data-id="' + esc(r[6]) + '"' : 'data-act="' + r[0] + '"';
+      var attrs = r[0] === 'tab' ? 'data-act="tab" data-tab="' + r[1] + '"' : r[0] === 'edit' ? 'data-act="edit" data-kind="' + r[1] + '" data-id="' + esc(r[6]) + '"' :
+        r[0] === 'machine' ? 'data-act="machine" data-id="' + esc(r[1]) + '"' : 'data-act="' + r[0] + '"';
       return '<button class="arow ' + r[5] + '" ' + attrs + '>' + ico(r[2], 22) + '<span class="grow"><b>' + esc(r[3]) + '</b><span class="muted">' + esc(r[4]) + '</span></span>' + ico(IC.next, 18) + '</button>';
     }).join('') + '</div>';
   }
 
   /* List items (shared) ------------------------------------------------ */
-  function itemHtml(kind, x, withKind) {
+  function itemHtml(kind, x, withKind, noAmt) {
     var title = '', sub = [], right = '', cls = '';
     if (kind === 'money') {
       title = x.desc || catLabel(x.cat);
@@ -769,10 +834,21 @@
       sub = [niceDate(x.date), jobLabel(x.job), x.camp ? campName(x.camp) : '', x.hrs ? t('hours_short', { h: x.hrs }) : ''];
     } else if (kind === 'health') {
       title = x.type === 'sick' ? (x.who || animalLabel(x.an)) + (x.problem ? ' – ' + x.problem : '') : t('ht_' + x.type) + ': ' + animalLabel(x.an).toLowerCase() + (x.n ? ' (' + x.n + ')' : '');
-      sub = [niceDate(x.date), x.type === 'sick' ? animalLabel(x.an) : '', x.product, x.healed ? t('healed_on', { d: shortDate(x.healed) }) : '',
+      sub = [niceDate(x.date), x.type === 'sick' ? animalLabel(x.an) : '', x.product, x.batch ? t('batch_short', { b: x.batch }) : '', x.healed ? t('healed_on', { d: shortDate(x.healed) }) : '',
         x.next ? t('next_on', { d: shortDate(x.next) }) : ''];
       if (x.type === 'sick') { right = x.healed ? t('healthy') : t('sick'); cls = x.healed ? 'pos' : 'neg'; }
+    } else if (kind === 'op') {
+      title = opLabel(x.type) + ' · ' + (campName(x.camp) || '?');
+      sub = [niceDate(x.date), x.ha ? fmtNum(x.ha, x.ha % 1 ? 1 : 0) + ' ha' : '', x.impl, x.product, x.batch ? t('batch_short', { b: x.batch }) : '',
+        x.rate ? fmtNum(x.rate, x.rate % 1 ? 1 : 0) + (x.type === 'fert' ? ' kg/ha' : ' L/ha') : '',
+        x.qty ? fmtNum(x.qty, x.qty % 1 ? 1 : 0) + ' ' + t('unit_' + (x.unit || 't')) : '',
+        x.type === 'spray' && x.wd ? t('withhold_until_col') + ' ' + shortDate(addDays(x.date, x.wd)) : '', x.notes];
+    } else if (kind === 'service') {
+      title = (withKind ? machineName(x.mach) + ': ' : '') + x.desc;
+      sub = [niceDate(x.date), t('sv_' + x.stype), x.meter, x.party, x.next ? t('next_on', { d: shortDate(x.next) }) : ''];
+      right = x.cost ? fmtR(x.cost) : '';
     }
+    if (noAmt && (kind === 'money' || kind === 'fuel' || kind === 'service')) right = '';
     var label = withKind ? '<span class="kind">' + esc(t('kind_' + kind)) + '</span>' : '';
     var mark = (kind === 'money' || kind === 'fuel') ? (x.photo ? '<span class="pmark" title="' + esc(t('has_photo')) + '">' + ico(IC.clip, 15) + '</span>'
       : x.photoLater ? '<span class="pmark need" title="' + esc(t('photo_needed')) + '">' + ico(IC.cam, 15) + '</span>' : '') : '';
@@ -829,7 +905,11 @@
       '<button class="primary b" data-act="new" data-kind="fuse">' + ico(IC.tractor) + esc(t('fuel_used_btn')) + '</button></div>';
     h += '<div class="card">' + monthNav('fuel', ym) +
       '<div class="stats">' + stat(t('diesel_bought'), fmtL(dl)) + stat(t('diesel_used'), fmtL(ud)) + stat(t('spent'), fmtR(amt)) + '</div>' +
-      (pl || up ? '<div class="stats">' + stat(t('petrol_bought'), fmtL(pl)) + stat(t('petrol_used'), fmtL(up)) + '<div></div></div>' : '') + '</div>';
+      (pl || up ? '<div class="stats">' + stat(t('petrol_bought'), fmtL(pl)) + stat(t('petrol_used'), fmtL(up)) + '<div></div></div>' : '') +
+      '<div class="hint">' + ['diesel', 'petrol'].filter(function (k) { return k === 'diesel' || fuelOnFarm(k) !== 0; }).map(function (k) {
+        var l = fuelOnFarm(k);
+        return '<span class="' + (l < 0 ? 'neg' : '') + '">' + esc(t('on_farm_l', { k: t(k), l: fmtL(l) })) + '</span>';
+      }).join(' · ') + '</div></div>';
     h += '<div class="card"><strong>' + esc(t('fuel_bought')) + '</strong>';
     h += list.length ? '<div class="list">' + list.map(function (f) { return itemHtml('fuel', f); }).join('') + '</div>' : '<p class="muted" style="margin:8px 0 0">' + esc(t('fuel_empty')) + '</p>';
     h += '</div><div class="card"><strong>' + esc(t('fuel_used')) + '</strong>';
@@ -931,7 +1011,61 @@
       if (done.length) h += '<div class="step" style="margin-top:16px">' + esc(t('harvested')) + '</div><div class="list">' + done.slice(0, 20).map(cropItem).join('') + '</div>';
       h += '</div>';
     }
+    if (hasCrops() || D.ops.length) h += opsCard();
+    h += machinesCard();
     app.innerHTML = h;
+  }
+
+  /* ---------------- Field work on lands & blocks ---------------- */
+  function opsCard() {
+    var h = '<div class="card" id="ops"><div class="row"><strong>' + esc(t('field_work')) + '</strong>' +
+      '<button class="secondary small" data-act="new" data-kind="op">' + ico(IC.plus, 18) + esc(t('record')) + '</button></div>';
+    var sh = sprayHolds();
+    if (sh.length) {
+      h += '<div class="step" style="margin-top:14px">' + esc(t('withhold_now')) + '</div>' + sh.map(function (x) {
+        return '<div class="msg warn">' + ico(IC.alert, 18) + ' ' + esc(t('withhold_line', { land: campName(x.o.camp) || '?', p: x.o.product, d: shortDate(x.until) })) + '</div>';
+      }).join('');
+    }
+    var list = D.ops.slice().sort(byDateDesc);
+    if (!list.length) h += '<p class="muted" style="margin:10px 0 0">' + esc(t('ops_empty')) + '</p>';
+    else {
+      h += '<div class="list">' + list.slice(0, LS.ops.n).map(function (o) { return itemHtml('op', o); }).join('') + '</div>';
+      if (list.length > LS.ops.n) h += '<button class="text" data-act="more" data-view="ops">' + esc(t('show_more')) + '</button>';
+    }
+    return h + '</div>';
+  }
+
+  /* ---------------- Vehicles, implements & machinery ---------------- */
+  function lastService(id) { return D.services.filter(function (s) { return s.mach === id; }).sort(byDateDesc)[0]; }
+  function machinesCard() {
+    var h = '<div class="card" id="machines"><div class="row"><strong>' + esc(t('machinery')) + '</strong>' +
+      '<button class="secondary small" data-act="new" data-kind="machine">' + ico(IC.plus, 18) + esc(t('add')) + '</button></div>';
+    var list = D.machines.slice().sort(function (a, b) { return (MACH_KINDS.indexOf(a.mkind) - MACH_KINDS.indexOf(b.mkind)) || a.name.localeCompare(b.name); });
+    if (!list.length) return h + '<p class="muted" style="margin:10px 0 0">' + esc(t('mach_empty')) + '</p></div>';
+    var tdy = today();
+    return h + '<div class="list">' + list.map(function (m) {
+      var ls = lastService(m.id);
+      var sub = [t('mk_' + m.mkind), m.model, m.reg, ls ? t('last_service', { d: shortDate(ls.date) }) : '', ls && ls.next ? t('next_on', { d: shortDate(ls.next) }) : ''];
+      return '<button class="item" data-act="machine" data-id="' + esc(m.id) + '"><div class="row"><span class="ttl">' + esc(m.name) + '</span>' +
+        (ls && ls.next && ls.next < tdy ? '<span class="amt neg">!</span>' : ico(IC.next, 18)) + '</div>' +
+        '<div class="muted">' + esc(sub.filter(Boolean).join(' · ')) + '</div></button>';
+    }).join('') + '</div></div>';
+  }
+  function machineScreen() {
+    var m = machineById(F.id);
+    if (!m) { app.innerHTML = ''; return closeSub(); }
+    var sv = D.services.filter(function (s) { return s.mach === m.id; }).sort(byDateDesc);
+    var cost = sv.reduce(function (s, x) { return s + (x.cost || 0); }, 0), ls = sv[0];
+    var h = '<div class="card"><div class="row"><span class="pill">' + esc(t('mk_' + m.mkind)) + '</span>' +
+      '<button class="secondary small" data-act="edit" data-kind="machine" data-id="' + esc(m.id) + '">' + esc(t('edit')) + '</button></div>' +
+      '<p style="margin:10px 0 0">' + esc([m.model, m.reg, m.year ? String(m.year) : ''].filter(Boolean).join(' · ')) + '</p>' +
+      (m.notes ? '<p class="muted" style="margin:8px 0 0;white-space:pre-wrap">' + esc(m.notes) + '</p>' : '') +
+      '<div class="stats">' + stat(t('service_history'), String(sv.length)) + stat(t('costs'), fmtR(cost), 'neg') +
+      stat(t('next_service'), ls && ls.next ? esc(shortDate(ls.next)) : '–', ls && ls.next && ls.next < today() ? 'neg' : '') + '</div></div>';
+    h += '<button class="primary" data-act="new" data-kind="service" data-mach="' + esc(m.id) + '">' + ico(IC.plus) + esc(t('new_service')) + '</button>';
+    h += '<div class="card" style="margin-top:14px"><strong>' + esc(t('service_history')) + '</strong>';
+    h += sv.length ? '<div class="list">' + sv.map(function (x) { return itemHtml('service', x); }).join('') + '</div>' : '<p class="muted" style="margin:8px 0 0">' + esc(t('mach_empty')) + '</p>';
+    app.innerHTML = h + '</div>';
   }
 
   /* ---------------- Animal health ---------------- */
@@ -990,19 +1124,27 @@
     if (!list.length) h += '<p class="muted" style="margin:10px 0 0">' + esc(t('camps_empty')) + '</p>';
     else h += '<div class="list">' + list.map(function (c) {
       var x = campStats(c, ty[0], ty[1]), lastMove = x.moves[0];
-      var sub = [t('ck_' + c.kind), c.ha ? fmtNum(c.ha, c.ha % 1 ? 1 : 0) + ' ha' : '', x.outT ? t('costs_short', { r: fmtR(x.outT) }) : '',
+      var sub = [c.kind === 'block' ? blockLine(c) : t('ck_' + c.kind), c.ha ? fmtNum(c.ha, c.ha % 1 ? 1 : 0) + ' ha' : '', x.outT ? t('costs_short', { r: fmtR(x.outT) }) : '',
         lastMove ? t('animals_in', { n: lastMove.n, an: animalLabel(lastMove.an).toLowerCase(), d: shortDate(lastMove.date) }) : ''];
       return '<button class="item" data-act="camp" data-id="' + esc(c.id) + '"><div class="row"><span class="ttl">' + esc(c.name) + '</span>' + ico(IC.next, 18) + '</div>' +
         '<div class="muted">' + esc(sub.filter(Boolean).join(' · ')) + '</div></button>';
     }).join('') + '</div>';
     return h + '</div>';
   }
+  function blockLine(c) {
+    var age = blockAge(c);
+    return [typeLabel(c.btype || 'fruit'), c.cult, c.root, age != null ? t('age_years', { n: age }) : '', c.trees ? t('trees_short', { n: fmtNum(c.trees, 0) }) : '']
+      .filter(Boolean).join(' · ');
+  }
   function campScreen() {
     var c = campById(F.id);
     if (!c) { app.innerHTML = ''; return closeSub(); }
     var ty = taxYear(0), x = campStats(c, ty[0], ty[1]), all = campStats(c, '', '');
+    var hold = sprayHolds().filter(function (s) { return s.o.camp === c.id; })[0];
     var h = '<div class="card"><div class="row"><span class="pill">' + esc(t('ck_' + c.kind)) + '</span>' +
       '<button class="secondary small" data-act="edit" data-kind="camp" data-id="' + esc(c.id) + '">' + esc(t('edit')) + '</button></div>' +
+      (c.kind === 'block' ? '<p style="margin:10px 0 0">' + esc(blockLine(c)) + '</p>' : '') +
+      (hold ? msg('warn', ico(IC.alert, 18) + ' ' + esc(t('withhold_warn', { p: hold.o.product, s: shortDate(hold.o.date), d: shortDate(hold.until) }))) : '') +
       (c.notes ? '<p class="muted" style="margin:10px 0 0;white-space:pre-wrap">' + esc(c.notes) + '</p>' : '') +
       '<div class="step" style="margin-top:14px">' + esc(t('p_this_tax')) + '</div>' +
       '<div class="stats">' + stat(t('hectares'), c.ha ? fmtNum(c.ha, c.ha % 1 ? 1 : 0) : '–') + stat(t('costs'), fmtR(x.outT), 'neg') +
@@ -1011,6 +1153,7 @@
       (x.rainN ? '' : '<div class="hint">' + esc(t('camp_rain_hint', { name: c.name })) + '</div>') + '</div>';
     h += '<div class="quick">' +
       '<button class="qa r" data-act="campNew" data-kind="money" data-id="' + esc(c.id) + '">' + ico(IC.minus, 22) + '<span>' + esc(t('q_expense')) + '</span></button>' +
+      '<button class="qa" data-act="campNew" data-kind="op" data-id="' + esc(c.id) + '">' + ico(IC.map, 22) + '<span>' + esc(t('q_op')) + '</span></button>' +
       '<button class="qa" data-act="campNew" data-kind="fuse" data-id="' + esc(c.id) + '">' + ico(IC.tractor, 22) + '<span>' + esc(t('q_fuse')) + '</span></button>' +
       (hasAnimals() ? '<button class="qa" data-act="campNew" data-kind="stock" data-id="' + esc(c.id) + '">' + ico(IC.cow, 22) + '<span>' + esc(t('move_here')) + '</span></button>' : '') +
       '<button class="qa b" data-act="campNew" data-kind="rain" data-id="' + esc(c.id) + '">' + ico(IC.rain, 22) + '<span>' + esc(t('q_rain')) + '</span></button>' +
@@ -1024,6 +1167,8 @@
       }).join('') + '</div></div>';
     }
     if (all.crops.length) h += '<div class="card"><strong>' + esc(t('crops')) + '</strong><div class="list">' + all.crops.map(cropItem).join('') + '</div></div>';
+    var ops = D.ops.filter(function (o) { return o.camp === c.id; }).sort(byDateDesc);
+    if (ops.length) h += '<div class="card"><strong>' + esc(t('field_work')) + '</strong><div class="list">' + ops.slice(0, 30).map(function (o) { return itemHtml('op', o); }).join('') + '</div></div>';
     var costs = D.money.filter(function (m) { return m.camp === c.id; }).sort(byDateDesc);
     if (costs.length) h += '<div class="card"><strong>' + esc(t('camp_money')) + '</strong><div class="list">' + costs.slice(0, 30).map(function (m) { return itemHtml('money', m); }).join('') + '</div></div>';
     var fu = D.fuse.filter(function (u) { return u.camp === c.id; }).sort(byDateDesc);
@@ -1161,18 +1306,24 @@
       s.fkind = lastF ? lastF.kind : 'diesel'; s.use = 'farm'; s.vatIncl = true; s.pay = lastF && lastF.pay ? lastF.pay : 'eft';
     } else if (kind === 'fuse') { s.fkind = 'diesel'; }
     else if (kind === 'diary') { s.tags = []; }
-    else if (kind === 'crop') { s.purpose = D.settings.types.indexOf('fodder') > -1 && D.settings.types.length === 1 ? 'feed' : 'sale'; s.unit = 't'; s.planted = today(); s.date = undefined; }
+    else if (kind === 'crop') { s.purpose = D.settings.types.indexOf('fodder') > -1 && D.settings.types.length === 1 ? 'feed' : 'sale'; s.unit = 't'; s.planted = today(); s.date = undefined; s.lands = []; }
     else if (kind === 'stock') { var an = animalTypes(); s.an = opts.an || an[0]; s.ev = D.stock.some(function (x) { return x.an === s.an; }) ? 'born' : 'count'; }
     else if (kind === 'health') { s.type = opts.type || 'sick'; s.an = opts.an || animalTypes()[0]; }
     else if (kind === 'camp') { s.ckind = 'camp'; s.date = undefined; }
     else if (kind === 'worker') { s.on = true; s.date = undefined; var lw = D.workers[D.workers.length - 1]; s.rate = lw ? numIn(lw.rate) : ''; }
     else if (kind === 'workday') { s.people = {}; s.paidNow = true; }
     else if (kind === 'cashmove') { s.ctype = opts.type || 'bank'; }
+    else if (kind === 'op') { s.type = 'plough'; s.unit = 't'; s.camp = ''; }
+    else if (kind === 'machine') { s.mkind = 'veh'; s.date = undefined; }
+    else if (kind === 'service') {
+      s.stype = 'service'; s.mach = opts.mach || (D.machines.length === 1 ? D.machines[0].id : ''); s.toMoney = false; s.pay = lastPay('out'); s.vatIncl = true;
+    }
     if (opts.camp) {
       var c = campById(opts.camp);
       if (kind === 'stock') s.ev = 'moved';
       if (kind === 'rain') s.g = c ? c.name : '';
-      if (kind === 'crop') s.field = c ? c.name : '';
+      if (kind === 'crop' && c) { s.lands = [c.id]; if (c.ha) s.ha = numIn(c.ha); }
+      if (kind === 'op' && c) { if (c.ha) s.ha = numIn(c.ha); if (c.kind === 'block') s.type = 'prune'; }
       s.camp = opts.camp;
     }
     openSub('form', s);
@@ -1190,11 +1341,20 @@
     else if (kind === 'fuse') Object.assign(s, { fkind: x.kind, l: numIn(x.l), mach: x.mach, job: jobLabel(x.job), camp: x.camp || '', hrs: x.hrs || '', notes: x.notes });
     else if (kind === 'rain') Object.assign(s, { mm: numIn(x.mm), g: x.g });
     else if (kind === 'diary') Object.assign(s, { text: x.text, tags: (x.tags || []).slice() });
-    else if (kind === 'crop') Object.assign(s, { field: x.field, crop: cropLabel(x.crop), purpose: x.purpose, ha: numIn(x.ha), planted: x.planted, harvest: x.harvest, yield: numIn(x.yield), unit: x.unit || 't', notes: x.notes, camp: x.camp || '' });
+    else if (kind === 'crop') Object.assign(s, { field: x.field, lands: (x.lands || (x.camp ? [x.camp] : [])).slice(), crop: cropLabel(x.crop), purpose: x.purpose, ha: numIn(x.ha), planted: x.planted, harvest: x.harvest, yield: numIn(x.yield), unit: x.unit || 't', notes: x.notes, camp: x.camp || '' });
     else if (kind === 'stock') Object.assign(s, { an: x.an, ev: x.ev, n: numIn(x.n), notes: x.notes, camp: x.camp || '' });
-    else if (kind === 'health') Object.assign(s, { type: x.type, an: x.an, who: x.who, problem: x.problem, product: x.product, n: numIn(x.n), wd: numIn(x.wd), next: x.next || '', notes: x.notes, healed: x.healed || '' });
-    else if (kind === 'camp') Object.assign(s, { name: x.name, ckind: x.kind, ha: numIn(x.ha), notes: x.notes });
+    else if (kind === 'health') Object.assign(s, { type: x.type, an: x.an, who: x.who, problem: x.problem, product: x.product, batch: x.batch || '', n: numIn(x.n), wd: numIn(x.wd), next: x.next || '', notes: x.notes, healed: x.healed || '' });
+    else if (kind === 'camp') Object.assign(s, { name: x.name, ckind: x.kind, ha: numIn(x.ha), notes: x.notes,
+      btype: x.btype || '', cult: x.cult || '', root: x.root || '', pyear: x.pyear ? String(x.pyear) : '', trees: x.trees ? String(x.trees) : '' });
     else if (kind === 'worker') Object.assign(s, { name: x.name, rate: numIn(x.rate), phone: x.phone, on: x.on !== false });
+    else if (kind === 'op') Object.assign(s, { camp: x.camp || '', type: x.type, ha: numIn(x.ha || ''), impl: x.impl || '', product: x.product || '', batch: x.batch || '',
+      rate: numIn(x.rate || ''), wd: numIn(x.wd || ''), qty: numIn(x.qty || ''), unit: x.unit || 't', notes: x.notes || '' });
+    else if (kind === 'machine') Object.assign(s, { name: x.name, mkind: x.mkind, model: x.model || '', reg: x.reg || '', year: x.year ? String(x.year) : '', notes: x.notes || '' });
+    else if (kind === 'service') {
+      var sm = x.moneyId ? D.money.filter(function (m) { return m.id === x.moneyId; })[0] : null;
+      Object.assign(s, { mach: x.mach, stype: x.stype, desc: x.desc, meter: x.meter || '', party: x.party || '', cost: numIn(x.cost || ''), next: x.next || '', notes: x.notes || '',
+        toMoney: !!sm, pay: sm ? sm.pay : lastPay('out'), vatIncl: sm ? !!sm.vat : true });
+    }
     else if (kind === 'workday') {
       var ppl = {}; x.people.forEach(function (p) { ppl[p.w] = p.d; });
       Object.assign(s, { job: x.job, camp: x.camp || '', people: ppl, paidNow: x.people.every(function (p) { return p.paid; }) });
@@ -1292,8 +1452,8 @@
     return h + photoBlock();
   }
   function machines() {
-    return uniq(D.fuse.slice().sort(byDateDesc).map(function (u) { return u.mach; })
-      .concat(D.fuel.slice().sort(byDateDesc).map(function (f) { return f.mach; })), 8);
+    return uniq(machineNames(['veh', 'mach']).concat(D.fuse.slice().sort(byDateDesc).map(function (u) { return u.mach; }))
+      .concat(D.fuel.slice().sort(byDateDesc).map(function (f) { return f.mach; })), 10);
   }
   function fuseForm() {
     var used = uniq(D.fuse.slice().sort(byDateDesc).map(function (u) { return jobLabel(u.job); }), 12);
@@ -1302,12 +1462,19 @@
       seg('fkind', [['diesel', t('diesel')], ['petrol', t('petrol')]], 'big2') +
       '<div class="two">' + fld(t('litres'), inp('l', { mode: 'decimal', ph: '0', cls: 'money' }).replace('<input', '<input data-focus="1"')) +
       fld(t('date'), inp('date', { type: 'date' })) + '</div>' +
+      '<div id="live-stock">' + fuseStockHtml() + '</div>' +
       fld(t('poured_into'), inp('mach', { max: 60, ph: t('poured_into_ph') }) + chips('mach', machines())) +
       fld(t('main_job'), inp('job', { max: 60, ph: t('main_job_ph') }) + chips('job', jobs));
     if (D.camps.length) h += fld(t('camp_land'), sel('camp', campOpts()));
     h += fld(t('hour_meter'), inp('hrs', { max: 12, mode: 'decimal', ph: t('optional') })) +
       fld(t('notes'), inp('notes', { max: 120, ph: t('optional') }));
     return h;
+  }
+  // Warn (not block) when more is poured out than the farm has
+  function fuseStockHtml() {
+    var have = fuelOnFarm(F.fkind, F.id), l = num(F.l), k = t(F.fkind).toLowerCase();
+    if (!isNaN(l) && l > have) return msg('warn', ico(IC.alert, 18) + ' ' + esc(t('fuse_over', { l: fmtL(Math.max(0, have)), k: k })));
+    return '<div class="hint">' + esc(t('on_farm_l', { k: t(F.fkind), l: fmtL(have) })) + '</div>';
   }
   function pplLine(lN, aN) {
     if (isNaN(lN) || isNaN(aN) || !lN) return '&nbsp;';
@@ -1328,16 +1495,28 @@
     var sugg = [];
     D.settings.types.forEach(function (k) { (CROP_SUGG[k] || []).forEach(function (c) { sugg.push(c); }); });
     var used = uniq(D.crops.map(function (c) { return cropLabel(c.crop); }), 8);
-    var fields = uniq(D.camps.filter(function (c) { return c.kind !== 'camp'; }).map(function (c) { return c.name; })
-      .concat(D.crops.slice().reverse().map(function (c) { return c.field; })).concat(D.camps.map(function (c) { return c.name; })), 10);
-    var list = uniq(used.concat(sugg.map(cropLabel)), 10);
+    var list = uniq(used.concat(sugg.map(cropLabel)), 12);
+    // lands first, then blocks, other and grazing camps
+    var order = { land: 0, block: 1, other: 2, camp: 3 };
+    var lands = D.camps.slice().sort(function (a, b) { return (order[a.kind] - order[b.kind]) || a.name.localeCompare(b.name); });
+    var landFld = lands.length ? multi('lands', lands.map(function (c) { return c.id; }), function (id) { return campLabel(campById(id)); })
+      : '<p class="muted" style="margin:6px 0 0">' + esc(t('lands_none')) + '</p>';
+    if (F.field && !(F.lands || []).length) landFld += '<div class="hint">' + esc(t('old_field', { f: F.field })) + '</div>';
+    var block = sprayBlocking(F.lands || [], F.harvest);
     return fld(t('crop'), inp('crop', { max: 50 }).replace('<input', '<input data-focus="1"') + chips('crop', list)) +
-      fld(t('field'), inp('field', { max: 50, ph: t('field_ph') }) + chips('field', fields)) +
+      fld(t('lands'), landFld, lands.length ? esc(t('lands_hint')) : '') +
       fld(t('purpose'), seg('purpose', [['sale', t('purpose_sale')], ['feed', t('purpose_feed')], ['both', t('purpose_both')]], 'wrap3')) +
       '<div class="two">' + fld(t('hectares'), inp('ha', { mode: 'decimal', ph: '0' })) + fld(t('planted'), inp('planted', { type: 'date' })) + '</div>' +
       '<div class="two">' + fld(t('harvested_date'), inp('harvest', { type: 'date' })) +
       fld(t('yield'), '<div class="yield">' + inp('yield', { mode: 'decimal', ph: '0' }) + sel('unit', UNITS.map(function (u) { return [u, t('unit_' + u)]; })) + '</div>') + '</div>' +
+      (block ? msg('warn', ico(IC.alert, 18) + ' ' + esc(t('withhold_warn', { p: block.product, s: shortDate(block.date), d: shortDate(addDays(block.date, block.wd)) }))) : '') +
       fld(t('notes'), area('notes', t('crop_notes_ph'), 3));
+  }
+  // Total hectares of the chosen lands; 0 when any of them has no size (then there is no limit)
+  function landsHa(ids) {
+    var tot = 0, known = true;
+    ids.forEach(function (id) { var c = campById(id); if (c && c.ha) tot += c.ha; else known = false; });
+    return known ? r2(tot) : 0;
   }
   function stockForm() {
     var an = animalTypes(), cur = herd()[F.an] || 0;
@@ -1369,6 +1548,7 @@
         fld(t('which_animals'), inp('who', { max: 60, ph: t('which_animals_ph') }));
     }
     h += fld(sick ? t('medicine_given') : t('product'), inp('product', { max: 60, ph: sick ? t('medicine_ph') : t('product_ph') }) + chips('product', prods)) +
+      fld(t('batch_no'), inp('batch', { max: 40, ph: t('optional') })) +
       '<div class="two">' + fld(t('date'), inp('date', { type: 'date' })) + fld(t('withdrawal_days'), inp('wd', { mode: 'numeric', ph: '0' })) + '</div>' +
       '<div class="hint">' + esc(t('withdrawal_hint')) + '</div>' +
       fld(sick ? t('next_treatment') : t('next_due'), inp('next', { type: 'date' }), esc(t('next_hint'))) +
@@ -1380,10 +1560,22 @@
     return h;
   }
   function campForm() {
-    return fld(t('camp_name'), inp('name', { max: 50, ph: t('camp_name_ph') }).replace('<input', '<input data-focus="1"')) +
-      fld(t('camp_kind'), seg('ckind', CAMP_KINDS.map(function (k) { return [k, esc(t('ck_' + k))]; }), 'wrap3')) +
-      fld(t('hectares'), inp('ha', { mode: 'decimal', ph: '0' })) +
-      fld(t('notes'), area('notes', t('camp_notes_ph'), 3));
+    var tt = treeTypes();
+    if (F.btype && tt.indexOf(F.btype) < 0) tt.push(F.btype);
+    // orchard / vineyard blocks only for fruit, citrus or vine farms (or a block being edited)
+    var kinds = CAMP_KINDS.filter(function (k) { return k !== 'block' || tt.length || F.ckind === 'block'; });
+    var h = fld(t('camp_name'), inp('name', { max: 50, ph: t('camp_name_ph') }).replace('<input', '<input data-focus="1"')) +
+      fld(t('camp_kind'), seg('ckind', kinds.map(function (k) { return [k, esc(t('ck_' + k))]; }), 'wrap3')) +
+      fld(t('hectares'), inp('ha', { mode: 'decimal', ph: '0' }));
+    if (F.ckind === 'block') {
+      if (!F.btype) F.btype = tt[0] || 'fruit';
+      var age = num(F.pyear) > 1900 ? new Date().getFullYear() - num(F.pyear) : null;
+      h += fld(t('block_crop'), seg('btype', tt.map(function (k) { return [k, esc(typeLabel(k))]; }), 'wrap3')) +
+        '<div class="two">' + fld(t('cultivar'), inp('cult', { max: 50, ph: t('cultivar_ph') })) + fld(t('rootstock'), inp('root', { max: 40, ph: t('optional') })) + '</div>' +
+        '<div class="two">' + fld(t('plant_year'), inp('pyear', { mode: 'numeric', max: 4, ph: String(new Date().getFullYear()) }), age != null && age >= 0 ? esc(t('age_years', { n: age })) : '') +
+        fld(t('trees_n'), inp('trees', { mode: 'numeric', ph: '0' })) + '</div>';
+    }
+    return h + fld(t('notes'), area('notes', t('camp_notes_ph'), 3));
   }
   function workerForm() {
     return fld(t('worker_name'), inp('name', { max: 60 }).replace('<input', '<input data-focus="1"')) +
@@ -1418,6 +1610,62 @@
       fld(t('date'), inp('date', { type: 'date' })) + '</div>' +
       fld(t('notes'), inp('notes', { max: 120, ph: t('optional') }));
   }
+  function opForm() {
+    var order = { block: 0, land: 1, other: 2, camp: 3 };
+    var lands = D.camps.slice().sort(function (a, b) { return (order[a.kind] - order[b.kind]) || a.name.localeCompare(b.name); });
+    if (!lands.length) return msg('err', esc(t('ops_need_land')));
+    var h = fld(t('op_land'), sel('camp', [['', t('none_choose')]].concat(lands.map(function (c) { return [c.id, campLabel(c)]; })), true)) +
+      fld(t('op_what'), seg('type', OPS.map(function (k) { return [k, esc(opLabel(k))]; }), 'wrap3')) +
+      '<div class="two">' + fld(t('date'), inp('date', { type: 'date' })) + fld(t('ha_done'), inp('ha', { mode: 'decimal', ph: '0' })) + '</div>';
+    if (TILL[F.type]) {
+      var impl = uniq(machineNames(['impl']).concat(D.ops.slice().sort(byDateDesc).map(function (o) { return o.impl; })), 10);
+      h += fld(t('implement'), inp('impl', { max: 60, ph: t('implement_ph') }) + chips('impl', impl));
+    }
+    if (F.type === 'spray' || F.type === 'fert') {
+      var sp = F.type === 'spray';
+      var prods = uniq(D.ops.filter(function (o) { return o.type === F.type; }).sort(byDateDesc).map(function (o) { return o.product; }), 8);
+      h += fld(t(sp ? 'spray_product' : 'fert_product'), inp('product', { max: 60, ph: t(sp ? 'spray_product_ph' : 'fert_product_ph') }).replace('<input', '<input data-focus="1"') + chips('product', prods)) +
+        fld(t('batch_no'), inp('batch', { max: 40, ph: t('optional') })) +
+        fld(t(sp ? 'rate_lha' : 'rate_kgha'), inp('rate', { mode: 'decimal', ph: '0' })) + '<div class="hint" id="live-total">' + opTotalHtml() + '</div>';
+      if (sp) h += fld(t('withholding_days'), inp('wd', { mode: 'numeric', ph: '0' }), esc(t('withholding_hint')));
+    }
+    if (F.type === 'harvest') {
+      h += fld(t('harvest_qty'), '<div class="yield">' + inp('qty', { mode: 'decimal', ph: '0' }) + sel('unit', UNITS.map(function (u) { return [u, t('unit_' + u)]; })) + '</div>');
+      var bl = sprayBlocking([F.camp], F.date);
+      if (bl) h += msg('warn', ico(IC.alert, 18) + ' ' + esc(t('withhold_warn', { p: bl.product, s: shortDate(bl.date), d: shortDate(addDays(bl.date, bl.wd)) })));
+    }
+    return h + fld(t('notes'), area('notes', t('optional'), 2));
+  }
+  function opTotalHtml() {
+    var r = num(F.rate), ha = num(F.ha);
+    if (isNaN(r) || isNaN(ha) || !r || !ha) return '&nbsp;';
+    var tot = F.type === 'fert' ? fmtNum(r * ha, 0) + ' kg' : fmtL(r2(r * ha));
+    return esc(t('spray_total', { l: tot, ha: fmtNum(ha, ha % 1 ? 1 : 0) }));
+  }
+  function machineForm() {
+    return fld(t('mach_name'), inp('name', { max: 60, ph: t('mach_name_ph') }).replace('<input', '<input data-focus="1"')) +
+      fld(t('mach_kind'), seg('mkind', MACH_KINDS.map(function (k) { return [k, esc(t('mk_' + k))]; }), 'wrap3')) +
+      '<div class="two">' + fld(t('model'), inp('model', { max: 60, ph: t('optional') })) + fld(t('year_made'), inp('year', { mode: 'numeric', max: 4, ph: t('optional') })) + '</div>' +
+      fld(t('reg_no'), inp('reg', { max: 40, ph: t('optional') })) +
+      fld(t('notes'), area('notes', t('optional'), 2));
+  }
+  function serviceForm() {
+    var ms = D.machines.slice().sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var parties = uniq(D.services.slice().sort(byDateDesc).map(function (s) { return s.party; }), 5);
+    var h = fld(t('machine_col'), sel('mach', [['', t('none_choose')]].concat(ms.map(function (m) { return [m.id, m.name]; })))) +
+      fld(t('what_kind'), seg('stype', SV_TYPES.map(function (k) { return [k, esc(t('sv_' + k))]; }), 'big2')) +
+      fld(t('sv_what'), inp('desc', { max: 120, ph: t('sv_what_ph') }).replace('<input', '<input data-focus="1"')) +
+      '<div class="two">' + fld(t('date'), inp('date', { type: 'date' })) + fld(t('meter'), inp('meter', { max: 20, mode: 'decimal', ph: t('optional') })) + '</div>' +
+      fld(t('done_by'), inp('party', { max: 80, ph: t('optional') }) + chips('party', parties)) +
+      '<div class="two">' + fld(t('cost_r'), inp('cost', { mode: 'decimal', ph: '0.00', cls: 'money' })) + fld(t('next_service'), inp('next', { type: 'date' })) + '</div>' +
+      '<div style="margin-top:16px">' + check('toMoney', t('to_money')) + '</div>';
+    if (F.toMoney) {
+      h += '<div class="hint">' + esc(t('to_money_hint')) + '</div>' + fld(t('paid_how_out'), seg('pay', PAYS.map(function (p) { return [p, esc(t('pay_' + p))]; })));
+      if (D.settings.vat) h += '<div style="margin-top:16px">' + check('vatIncl', t('includes_vat', { r: D.settings.vatRate })) + '</div>';
+    }
+    return h + fld(t('notes'), area('notes', t('optional'), 2));
+  }
+  FORMS.op = opForm; FORMS.machine = machineForm; FORMS.service = serviceForm;
   FORMS.cashmove = cashmoveForm;
   FORMS.fuel = fuelForm; FORMS.fuse = fuseForm; FORMS.rain = rainForm; FORMS.diary = diaryForm; FORMS.crop = cropForm;
   FORMS.stock = stockForm; FORMS.health = healthForm; FORMS.camp = campForm; FORMS.worker = workerForm; FORMS.workday = workdayForm;
@@ -1426,8 +1674,9 @@
     var k = F.kind, rec = { id: F.id || uid(), ts: Date.now() }, e = '';
     var old = F.id ? D[COLL[k]].filter(function (r) { return r.id === F.id; })[0] : null;
     if (old) rec.ts = old.ts || rec.ts;
-    if (['crop', 'camp', 'worker', 'recur'].indexOf(k) < 0) { if (!F.date) e = t('err_date'); rec.date = F.date; }
+    if (['crop', 'camp', 'worker', 'recur', 'machine'].indexOf(k) < 0) { if (!F.date) e = t('err_date'); rec.date = F.date; }
     var extra = [];   // follow-up records (e.g. wages paid)
+    var dropMoney = '';   // a linked expense to remove (repair no longer recorded as an expense)
 
     if (k === 'money' || k === 'recur') {
       var a = num(F.amt);
@@ -1448,6 +1697,7 @@
         Object.assign(rec, { ref: clean(F.ref, 40), vat: D.settings.vat ? vatOf(r2(a), !!F.vatIncl) : 0 });
         if (old && old.rid) rec.rid = old.rid;
         if (old && old.wd) rec.wd = old.wd;
+        if (old && old.svc) rec.svc = old.svc;
         if (old && old.bankOk && old.pay === rec.pay && old.amt === rec.amt) rec.bankOk = true;
       } else {
         var day = Math.max(1, Math.min(28, +F.day || 1)), cur = today().slice(0, 7);
@@ -1487,8 +1737,11 @@
       else if (isNaN(ha) || ha < 0) e = t('err_ha');
       else if (isNaN(y) || y < 0) e = t('err_yield');
       else if (F.planted && F.harvest && F.harvest < F.planted) e = t('err_harvest');
-      var field = clean(F.field, 50), fc = D.camps.filter(function (x) { return x.name.toLowerCase() === field.toLowerCase(); })[0];
-      Object.assign(rec, { crop: keyFor('crop_', c), field: field, camp: fc ? fc.id : '', purpose: F.purpose, ha: r2(ha || 0), planted: F.planted || '', harvest: F.harvest || '',
+      var lands = (F.lands || []).filter(function (id) { return campById(id); }), maxHa = landsHa(lands);
+      if (!e && maxHa && r2(ha || 0) > maxHa) e = t('err_ha_lands', { ha: fmtNum(maxHa, maxHa % 1 ? 1 : 0) });
+      // lands chosen from the list; an old typed field name is kept only when no land is chosen
+      var field = lands.length ? lands.map(campName).join(', ') : clean(F.field, 50);
+      Object.assign(rec, { crop: keyFor('crop_', c), field: field, lands: lands, camp: lands[0] || (lands.length ? '' : F.camp || ''), purpose: F.purpose, ha: r2(ha || 0), planted: F.planted || '', harvest: F.harvest || '',
         yield: r2(y || 0), unit: F.unit || 't', notes: clean(F.notes, 500), date: F.planted || F.harvest || today() });
     } else if (k === 'stock') {
       var n = num(F.n);
@@ -1503,7 +1756,7 @@
       else if (isNaN(hn) || hn < 0 || hn % 1) e = t('err_count');
       else if (isNaN(wdays) || wdays < 0 || wdays > 400) e = t('err_wd');
       else if (F.next && F.next < F.date) e = t('err_next');
-      Object.assign(rec, { type: F.type, an: F.an, who: clean(F.who, 60), problem: F.type === 'sick' ? clean(F.problem, 120) : '', product: clean(F.product, 60),
+      Object.assign(rec, { type: F.type, an: F.an, who: clean(F.who, 60), problem: F.type === 'sick' ? clean(F.problem, 120) : '', product: clean(F.product, 60), batch: clean(F.batch, 40),
         n: F.type === 'sick' ? 1 : hn, wd: Math.round(wdays || 0), next: F.next || '', notes: clean(F.notes, 300), healed: old ? old.healed || '' : '' });
     } else if (k === 'camp') {
       var cn = clean(F.name, 50), cha = F.ha ? num(F.ha) : 0;
@@ -1511,6 +1764,49 @@
       else if (D.camps.some(function (x) { return x.id !== rec.id && x.name.toLowerCase() === cn.toLowerCase(); })) e = t('err_camp_dup');
       else if (isNaN(cha) || cha < 0) e = t('err_ha');
       Object.assign(rec, { name: cn, kind: F.ckind || 'camp', ha: r2(cha || 0), notes: clean(F.notes, 500) });
+      if (rec.kind === 'block') {
+        var py = F.pyear ? num(F.pyear) : 0, tn = F.trees ? num(F.trees) : 0;
+        if (!e && (isNaN(py) || (py && (py % 1 || py < 1900 || py > new Date().getFullYear())))) e = t('err_year');
+        else if (!e && (isNaN(tn) || tn < 0 || tn % 1)) e = t('err_number');
+        Object.assign(rec, { btype: F.btype || 'fruit', cult: clean(F.cult, 50), root: clean(F.root, 40), pyear: py || 0, trees: tn || 0 });
+      }
+    } else if (k === 'op') {
+      var oha = F.ha ? num(F.ha) : 0, orate = F.rate ? num(F.rate) : 0, owd = F.wd ? num(F.wd) : 0, oqty = F.qty ? num(F.qty) : 0, oc = campById(F.camp);
+      if (!oc) e = t('err_land');
+      else if (isNaN(oha) || oha < 0) e = t('err_ha');
+      else if (oc.ha && r2(oha) > oc.ha) e = t('err_ha_lands', { ha: fmtNum(oc.ha, oc.ha % 1 ? 1 : 0) });
+      else if (F.type === 'spray' && !clean(F.product)) e = t('err_spray_product');
+      else if (isNaN(orate) || orate < 0 || isNaN(oqty) || oqty < 0 || isNaN(owd) || owd < 0 || owd > 400 || owd % 1) e = t('err_number');
+      var prodOp = F.type === 'spray' || F.type === 'fert';
+      Object.assign(rec, { camp: F.camp || '', type: F.type, ha: r2(oha || 0), impl: TILL[F.type] ? clean(F.impl, 60) : '',
+        product: prodOp ? clean(F.product, 60) : '', batch: prodOp ? clean(F.batch, 40) : '', rate: prodOp ? r2(orate || 0) : 0,
+        wd: F.type === 'spray' ? Math.round(owd || 0) : 0, qty: F.type === 'harvest' ? r2(oqty || 0) : 0, unit: F.type === 'harvest' ? F.unit || 't' : '', notes: clean(F.notes, 300) });
+    } else if (k === 'machine') {
+      var mn = clean(F.name, 60), my = F.year ? num(F.year) : 0;
+      if (!mn) e = t('err_mach_name');
+      else if (D.machines.some(function (x) { return x.id !== rec.id && x.name.toLowerCase() === mn.toLowerCase(); })) e = t('err_mach_dup');
+      else if (isNaN(my) || (my && (my % 1 || my < 1900 || my > new Date().getFullYear() + 1))) e = t('err_year');
+      Object.assign(rec, { name: mn, mkind: F.mkind || 'veh', model: clean(F.model, 60), reg: clean(F.reg, 40), year: my || 0, notes: clean(F.notes, 300) });
+    } else if (k === 'service') {
+      var cost = F.cost ? num(F.cost) : 0;
+      if (!machineById(F.mach)) e = t('err_machine');
+      else if (!clean(F.desc)) e = t('err_sv_what');
+      else if (isNaN(cost) || cost < 0 || (F.toMoney && !(cost > 0))) e = t('err_amount');
+      else if (F.toMoney && !F.pay) e = t('err_pay');
+      else if (F.next && F.date && F.next < F.date) e = t('err_next');
+      var oldMid = old && old.moneyId && D.money.some(function (m) { return m.id === old.moneyId; }) ? old.moneyId : '';
+      Object.assign(rec, { mach: F.mach, stype: F.stype || 'service', desc: clean(F.desc, 120), meter: clean(F.meter, 20), party: clean(F.party, 80),
+        cost: r2(cost || 0), next: F.next || '', notes: clean(F.notes, 300), moneyId: '' });
+      if (!e && F.toMoney) {
+        // the linked expense follows this record, so the two never disagree
+        var om = oldMid ? D.money.filter(function (m) { return m.id === oldMid; })[0] : null;
+        var mm = { id: oldMid || uid(), ts: om ? om.ts : Date.now(), date: rec.date, dir: 'out', amt: rec.cost, cat: 'repairs', br: om ? om.br : defaultBranch(),
+          camp: om ? om.camp || '' : '', pay: F.pay, desc: machineName(rec.mach) + ': ' + rec.desc, party: rec.party, ref: om ? om.ref || '' : '',
+          vat: D.settings.vat ? vatOf(rec.cost, !!F.vatIncl) : 0, svc: rec.id, photo: om ? om.photo || '' : '', photoLater: om ? !!om.photoLater : false };
+        if (om && om.bankOk && om.pay === mm.pay && om.amt === mm.amt) mm.bankOk = true;
+        rec.moneyId = mm.id;
+        extra.push(['money', mm]);
+      } else if (!e && oldMid) dropMoney = oldMid;
     } else if (k === 'worker') {
       var rate = num(F.rate);
       if (!clean(F.name)) e = t('err_worker_name');
@@ -1553,6 +1849,11 @@
 
     upsert(COLL[k], rec);
     extra.forEach(function (x) { upsert(COLL[x[0]], x[1]); });
+    if (dropMoney) {
+      var dm = D.money.filter(function (m) { return m.id === dropMoney; })[0];
+      if (dm && dm.photo) photoDel(dm.photo);
+      D.money = D.money.filter(function (m) { return m.id !== dropMoney; });
+    }
     if (k === 'money' && F.repeat && !F.id) {
       D.recur.push({ id: uid(), ts: Date.now(), dir: rec.dir, amt: rec.amt, cat: rec.cat, br: rec.br, desc: rec.desc, party: rec.party, camp: rec.camp, pay: rec.pay,
         vatIncl: !!F.vatIncl, day: Math.min(28, parseD(rec.date).getDate()), on: true, last: rec.date.slice(0, 7) });
@@ -1581,11 +1882,15 @@
     if (F.kind === 'worker' && D.workdays.some(function (d) { return d.people.some(function (p) { return p.w === F.id; }); })) {
       F.err = esc(t('err_worker_used')); return render();
     }
+    if (F.kind === 'machine' && D.services.some(function (s) { return s.mach === F.id; })) { F.err = esc(t('err_machine_used')); return render(); }
     if (confirmKey !== 'del') { confirmKey = 'del'; return render(); }
     D[coll] = D[coll].filter(function (r) { return r.id !== F.id; });
     if (x && x.photo) photoDel(x.photo);
-    if (F.kind === 'workday' && x && x.moneyId) D.money = D.money.filter(function (m) { return m.id !== x.moneyId; });
-    if (F.kind === 'camp') ['money', 'fuse', 'stock', 'crops', 'workdays', 'recur'].forEach(function (k) { D[k].forEach(function (r) { if (r.camp === F.id) r.camp = ''; }); });
+    if ((F.kind === 'workday' || F.kind === 'service') && x && x.moneyId) D.money = D.money.filter(function (m) { return m.id !== x.moneyId; });
+    if (F.kind === 'camp') {
+      ['money', 'fuse', 'stock', 'crops', 'workdays', 'recur', 'ops'].forEach(function (k) { D[k].forEach(function (r) { if (r.camp === F.id) r.camp = ''; }); });
+      D.crops.forEach(function (c) { if (c.lands) c.lands = c.lands.filter(function (id) { return id !== F.id; }); });
+    }
     save(); toast(t('deleted'));
     closeSub();
   }
@@ -1613,14 +1918,25 @@
   /* ================================================================ */
   function openReports() {
     var p = presets()[2];
-    openSub('reports', { preset: 2, from: p[1], to: p[2] });
+    openSub('reports', { preset: 2, from: p[1], to: p[2], rdir: 'all', rpay: 'all' });
+  }
+  function rflt() { return { dir: F.rdir || 'all', pay: F.rpay || 'all' }; }
+  function filtered() { return (F.rdir || 'all') !== 'all' || (F.rpay || 'all') !== 'all'; }
+  function filterText() {
+    var w = [];
+    if (F.rdir && F.rdir !== 'all') w.push(t('rep_' + F.rdir));
+    if (F.rpay && F.rpay !== 'all') w.push(payLabel(F.rpay));
+    return w.length ? t('filter_line', { w: w.join(' · ') }) : '';
   }
   function reportsScreen() {
-    var s = summary(F.from, F.to), vat = D.settings.vat;
+    var s = summary(F.from, F.to, rflt()), vat = D.settings.vat;
     var h = '<div class="card"><strong>' + esc(t('period')) + '</strong><div class="chips" style="margin-top:10px">' +
       presets().map(function (p, i) { return '<button class="chip' + (F.preset === i ? ' on' : '') + '" data-preset="' + i + '">' + esc(t(p[0])) + '</button>'; }).join('') + '</div>' +
       '<div class="two">' + fld(t('from'), inp('from', { type: 'date' })) + fld(t('to'), inp('to', { type: 'date' })) + '</div>' +
       '<div class="muted" style="margin-top:10px">' + esc(periodText(F.from, F.to)) + '</div></div>';
+    h += '<div class="card"><strong>' + esc(t('rep_show')) + '</strong>' +
+      '<div style="margin-top:10px">' + seg('rdir', [['all', esc(t('rep_all'))], ['in', esc(t('rep_in'))], ['out', esc(t('rep_out'))]], 'wrap3') + '</div>' +
+      '<div style="margin-top:10px">' + seg('rpay', [['all', esc(t('rep_pay_all'))]].concat(PAYS.map(function (p) { return [p, esc(t('pay_' + p))]; }))) + '</div></div>';
 
     h += '<div class="card" id="rsum">' + reportSummaryHtml(s, vat) + '</div>';
 
@@ -1637,7 +1953,7 @@
       '<div class="muted" style="margin-top:10px">' + esc(D.settings.lastBackup ? t('backup_last', { d: shortDate(D.settings.lastBackup) }) : t('backup_never')) + '</div></div>';
     app.innerHTML = h;
   }
-  function hasAny(s) { return !!(D.cashmoves.length + s.money.length + s.fuel.length + s.rainL.length + s.diary.length + s.stock.length + s.crops.length + s.fuse.length + s.health.length + s.workdays.length); }
+  function hasAny(s) { return !!(D.cashmoves.length + s.money.length + s.fuel.length + s.rainL.length + s.diary.length + s.stock.length + s.crops.length + s.fuse.length + s.health.length + s.workdays.length + s.ops.length + s.services.length); }
   function photoMark(x) { return x.photo ? t('yes') : x.photoLater ? t('photo_later_short') : ''; }
   function cashSummary(from, to) {
     var x = { start: 0, rec: 0, spent: 0, banked: 0, drawn: 0, end: 0 }, seen = false;
@@ -1653,9 +1969,12 @@
   }
   function payKeys(o) { return PAYS.concat(['']).filter(function (p) { return o[p]; }); }
   function reportSummaryHtml(s, vat) {
-    var h = '<strong>' + esc(t('summary')) + '</strong><div class="stats">' + stat(t('income'), fmtR(s.inT), 'pos') +
-      stat(t('expenses_incl_fuel'), fmtR(s.outAll), 'neg') + stat(t('net'), fmtR(s.net), s.net >= 0 ? 'pos' : 'neg') + '</div>';
-    var rows = payKeys(s.inPay).map(function (p) { return [t('income') + ' – ' + payLow(p), fmtR(s.inPay[p])]; });
+    var dir = F.rdir || 'all', ft = filterText();
+    var h = '<strong>' + esc(t('summary')) + '</strong>' + (ft ? '<div class="muted">' + esc(ft) + '</div>' : '') + '<div class="stats">' +
+      (dir !== 'out' ? stat(t('income'), fmtR(s.inT), 'pos') : '') + (dir !== 'in' ? stat(t('expenses_incl_fuel'), fmtR(s.outAll), 'neg') : '') +
+      (dir === 'all' ? stat(t('net'), fmtR(s.net), s.net >= 0 ? 'pos' : 'neg') : '') + '</div>';
+    var rows = payKeys(s.inPay).map(function (p) { return [t('income') + ' – ' + payLow(p), fmtR(s.inPay[p])]; })
+      .concat(dir === 'all' ? [] : payKeys(s.outPay).map(function (p) { return [t('expenses') + ' – ' + payLow(p), fmtR(s.outPay[p])]; }));
     if (vat) rows.push([t('vat_out'), fmtR(s.vatOut)], [t('vat_in'), fmtR(s.vatIn)], [t('vat_net'), fmtR(s.vatOut - s.vatIn)]);
     rows.push([t('diesel'), fmtL(s.dL) + ' · ' + fmtR(s.dAmt)], [t('diesel_farm'), fmtL(s.dFarm)], [t('diesel_used_logged'), fmtL(s.uD)], [t('petrol'), fmtL(s.pL) + ' · ' + fmtR(s.pAmt)],
       [t('rainfall'), fmtMm(s.rain) + ' · ' + t('rain_days', { n: s.rainDays })], [t('diary_entries'), String(s.diary.length)]);
@@ -1669,28 +1988,36 @@
   }
 
   function buildExcel() {
-    var s = summary(F.from, F.to), vat = D.settings.vat, multiBr = D.settings.types.length > 1;
+    var flt = rflt(), s = summary(F.from, F.to, flt), vat = D.settings.vat, multiBr = D.settings.types.length > 1;
+    var showCash = flt.pay === 'all' || flt.pay === 'cash', showBank = flt.pay !== 'cash';
     var sumRows = [];
     var M = function (v) { return { v: r2(v), f: 'money' }; };
     sumRows.push({ c: [D.settings.farm || 'FarmLedger'], sec: true });
     sumRows.push([t('period'), periodText(F.from, F.to)]);
+    if (filtered()) sumRows.push([t('rep_show'), filterText()]);
     if (D.settings.owner) sumRows.push([t('your_name'), D.settings.owner]);
     if (vat && D.settings.vatNo) sumRows.push([t('vat_no'), D.settings.vatNo]);
     sumRows.push([t('generated'), shortDate(today())]);
-    sumRows.push([]);
-    sumRows.push({ c: [t('income')], sec: true });
-    Object.keys(s.cin).sort().forEach(function (c) { sumRows.push([catLabel(c), M(s.cin[c])]); });
-    sumRows.push({ c: [t('total_income'), M(s.inT)], b: true });
-    payKeys(s.inPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), M(s.inPay[p])]); });
-    sumRows.push([]);
-    sumRows.push({ c: [t('expenses')], sec: true });
-    Object.keys(s.cout).sort().forEach(function (c) { sumRows.push([catLabel(c), M(s.cout[c])]); });
-    if (s.dAmt) sumRows.push([t('fuel_diesel'), M(s.dAmt)]);
-    if (s.pAmt) sumRows.push([t('fuel_petrol'), M(s.pAmt)]);
-    sumRows.push({ c: [t('total_expenses'), M(s.outAll)], b: true });
-    payKeys(s.outPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), M(s.outPay[p])]); });
-    sumRows.push([]);
-    sumRows.push({ c: [t('net'), M(s.net)], b: true });
+    if (flt.dir !== 'out') {
+      sumRows.push([]);
+      sumRows.push({ c: [t('income')], sec: true });
+      Object.keys(s.cin).sort().forEach(function (c) { sumRows.push([catLabel(c), M(s.cin[c])]); });
+      sumRows.push({ c: [t('total_income'), M(s.inT)], b: true });
+      payKeys(s.inPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), M(s.inPay[p])]); });
+    }
+    if (flt.dir !== 'in') {
+      sumRows.push([]);
+      sumRows.push({ c: [t('expenses')], sec: true });
+      Object.keys(s.cout).sort().forEach(function (c) { sumRows.push([catLabel(c), M(s.cout[c])]); });
+      if (s.dAmt) sumRows.push([t('fuel_diesel'), M(s.dAmt)]);
+      if (s.pAmt) sumRows.push([t('fuel_petrol'), M(s.pAmt)]);
+      sumRows.push({ c: [t('total_expenses'), M(s.outAll)], b: true });
+      payKeys(s.outPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), M(s.outPay[p])]); });
+    }
+    if (flt.dir === 'all') {
+      sumRows.push([]);
+      sumRows.push({ c: [t('net'), M(s.net)], b: true });
+    }
     if (multiBr) {
       sumRows.push([]);
       sumRows.push({ c: [t('by_branch')], sec: true });
@@ -1703,10 +2030,12 @@
       sumRows.push([t('vat_out'), M(s.vatOut)], [t('vat_in'), M(s.vatIn)], { c: [t('vat_net'), M(s.vatOut - s.vatIn)], b: true });
     }
     var cs = cashSummary(F.from, F.to);
-    sumRows.push([]);
-    sumRows.push({ c: [t('cash_tracker')], sec: true });
-    sumRows.push([t('cash_start'), M(cs.start)], [t('cash_received'), M(cs.rec)], [t('cash_spent'), M(cs.spent)], [t('cash_banked'), M(cs.banked)], [t('cash_drawn'), M(cs.drawn)],
-      { c: [t('cash_end'), M(cs.end)], b: true });
+    if (showCash) {
+      sumRows.push([]);
+      sumRows.push({ c: [t('cash_tracker')], sec: true });
+      sumRows.push([t('cash_start'), M(cs.start)], [t('cash_received'), M(cs.rec)], [t('cash_spent'), M(cs.spent)], [t('cash_banked'), M(cs.banked)], [t('cash_drawn'), M(cs.drawn)],
+        { c: [t('cash_end'), M(cs.end)], b: true });
+    }
     sumRows.push([]);
     sumRows.push({ c: [t('tab_fuel')], sec: true });
     sumRows.push([t('diesel_litres'), { v: s.dL, f: 'num1' }], [t('diesel_farm'), { v: s.dFarm, f: 'num1' }], [t('petrol_litres'), { v: s.pL, f: 'num1' }],
@@ -1759,17 +2088,19 @@
       r.push(photoMark(f), payLabel(f.pay));
       return r;
     });
-    sheets.push({ name: t('tab_fuel'), cols: fCols, rows: fRows, sumCols: vat ? [2, 3, 9] : [2, 3], totalLabel: t('total') });
+    if (flt.dir !== 'in') sheets.push({ name: t('tab_fuel'), cols: fCols, rows: fRows, sumCols: vat ? [2, 3, 9] : [2, 3], totalLabel: t('total') });
 
-    var bi = bankItems(F.from, F.to);
-    sheets.push({ name: t('bank_check'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('description'), w: 36 }, { h: t('paid_by'), w: 12 }, { h: t('party_col'), w: 24 },
+    // bank / cash rows follow the report filter; cash banked or drawn only shows when everything is shown
+    var keepRow = function (b) { return b.k === 'cashmove' ? flt.dir === 'all' : passes(flt, b.k === 'fuel' ? 'out' : b.x.dir, b.x.pay); };
+    var bi = bankItems(F.from, F.to).filter(keepRow);
+    if (showBank) sheets.push({ name: t('bank_check'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('description'), w: 36 }, { h: t('paid_by'), w: 12 }, { h: t('party_col'), w: 24 },
       { h: t('reference'), w: 14 }, { h: t('bank_in_r'), w: 15, f: 'money' }, { h: t('bank_out_r'), w: 15, f: 'money' }, { h: t('bank_ticked_col'), w: 12 }],
       rows: bi.map(function (b) {
         return [b.x.date, evTitle(b), b.k === 'cashmove' ? t('pay_cash') : payLabel(b.x.pay), b.x.party || b.x.sup || '', b.x.ref || '',
           b.amt >= 0 ? b.amt : null, b.amt < 0 ? -b.amt : null, b.x.bankOk ? t('yes') : ''];
       }), sumCols: [5, 6], totalLabel: t('total') });
-    var ce = cashEvents().filter(function (e) { return inRange(e.x.date, F.from, F.to); });
-    sheets.push({ name: t('cash_tracker'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('description'), w: 38 }, { h: t('type'), w: 16 },
+    var ce = cashEvents().filter(function (e) { return inRange(e.x.date, F.from, F.to) && keepRow(e); });
+    if (showCash) sheets.push({ name: t('cash_tracker'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('description'), w: 38 }, { h: t('type'), w: 16 },
       { h: t('cash_in_r'), w: 15, f: 'money' }, { h: t('cash_out_r'), w: 15, f: 'money' }, { h: t('cash_balance_r'), w: 16, f: 'money' }],
       rows: [[F.from || '', t('cash_start'), '', null, null, cs.start]].concat(ce.map(function (e) {
         var ty = e.k === 'cashmove' ? t('ct_' + e.x.type) : e.k === 'fuel' ? t('fuel') : (e.x.dir === 'in' ? t('income') : t('expense'));
@@ -1797,11 +2128,26 @@
     }
     if (hasAnimals() || D.health.length) {
       sheets.push({ name: t('animal_health'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('what_kind'), w: 16 }, { h: t('animal'), w: 14 }, { h: t('animal_who_col'), w: 22 },
-        { h: t('number'), w: 9, f: 'int' }, { h: t('problem'), w: 26, f: 'wrap' }, { h: t('product'), w: 22 }, { h: t('withdrawal_until'), w: 14, f: 'date' },
+        { h: t('number'), w: 9, f: 'int' }, { h: t('problem'), w: 26, f: 'wrap' }, { h: t('product'), w: 22 }, { h: t('batch_no'), w: 16 }, { h: t('withdrawal_until'), w: 14, f: 'date' },
         { h: t('next_due'), w: 13, f: 'date' }, { h: t('healthy_again'), w: 14, f: 'date' }, { h: t('notes'), w: 30, f: 'wrap' }],
         rows: s.health.map(function (x) {
-          return [x.date, t('ht_' + x.type), animalLabel(x.an), x.who, x.n || null, x.problem, x.product, x.wd ? addDays(x.date, x.wd) : '', x.next, x.healed, x.notes];
+          return [x.date, t('ht_' + x.type), animalLabel(x.an), x.who, x.n || null, x.problem, x.product, x.batch || '', x.wd ? addDays(x.date, x.wd) : '', x.next, x.healed, x.notes];
         }) });
+    }
+    if (s.ops.length) {
+      sheets.push({ name: t('sheet_ops'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('op_land'), w: 18 }, { h: t('op_what'), w: 16 }, { h: t('hectares'), w: 10, f: 'num2' },
+        { h: t('implement'), w: 20 }, { h: t('product'), w: 22 }, { h: t('batch_no'), w: 16 }, { h: 'L/ha · kg/ha', w: 12, f: 'num2' }, { h: t('withhold_until_col'), w: 14, f: 'date' },
+        { h: t('harvest_qty'), w: 12, f: 'num2' }, { h: t('unit'), w: 8 }, { h: t('notes'), w: 30, f: 'wrap' }],
+        rows: s.ops.map(function (o) {
+          return [o.date, campName(o.camp), opLabel(o.type), o.ha || null, o.impl, o.product, o.batch, o.rate || null, o.wd ? addDays(o.date, o.wd) : '',
+            o.qty || null, o.qty ? t('unit_' + (o.unit || 't')) : '', o.notes];
+        }) });
+    }
+    if (s.services.length) {
+      sheets.push({ name: t('sheet_services'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('machine_col'), w: 22 }, { h: t('what_kind'), w: 16 }, { h: t('sv_what'), w: 34, f: 'wrap' },
+        { h: t('meter'), w: 14 }, { h: t('done_by'), w: 22 }, { h: t('cost_r'), w: 14, f: 'money' }, { h: t('next_service'), w: 14, f: 'date' }, { h: t('notes'), w: 30, f: 'wrap' }],
+        rows: s.services.map(function (x) { return [x.date, machineName(x.mach), t('sv_' + x.stype), x.desc, x.meter, x.party, x.cost || null, x.next, x.notes]; }),
+        sumCols: [6], totalLabel: t('total') });
     }
     if (D.workers.length || s.workdays.length) {
       var wRows = [];
@@ -1821,31 +2167,41 @@
   }
 
   function buildPdf() {
-    var s = summary(F.from, F.to), vat = D.settings.vat, multiBr = D.settings.types.length > 1;
+    var flt = rflt(), s = summary(F.from, F.to, flt), vat = D.settings.vat, multiBr = D.settings.types.length > 1;
     var doc = new FX.PDF({ footer: 'FarmLedger · ' + (D.settings.farm || '') + ' · ' + periodText(F.from, F.to), pageLabel: t('page') });
     var subs = [t('period') + ': ' + periodText(F.from, F.to)];
+    if (filtered()) subs.push(filterText());
     if (D.settings.owner) subs.push(D.settings.owner + (vat && D.settings.vatNo ? ' · ' + t('vat_no') + ' ' + D.settings.vatNo : ''));
     subs.push(t('generated') + ': ' + shortDate(today()));
     doc.title((D.settings.farm || 'FarmLedger') + ' – ' + t('farm_report'), subs);
 
     doc.heading(t('summary'));
-    var kv = [[t('total_income'), fmtR(s.inT)]];
-    payKeys(s.inPay).forEach(function (p) { kv.push(['   ' + t('of_which', { p: payLow(p) }), fmtR(s.inPay[p])]); });
-    kv.push([t('total_expenses'), fmtR(s.outAll)]);
-    payKeys(s.outPay).forEach(function (p) { kv.push(['   ' + t('of_which', { p: payLow(p) }), fmtR(s.outPay[p])]); });
-    kv.push([t('net'), fmtR(s.net), true]);
+    var kv = [];
+    if (flt.dir !== 'out') {
+      kv.push([t('total_income'), fmtR(s.inT)]);
+      payKeys(s.inPay).forEach(function (p) { kv.push(['   ' + t('of_which', { p: payLow(p) }), fmtR(s.inPay[p])]); });
+    }
+    if (flt.dir !== 'in') {
+      kv.push([t('total_expenses'), fmtR(s.outAll)]);
+      payKeys(s.outPay).forEach(function (p) { kv.push(['   ' + t('of_which', { p: payLow(p) }), fmtR(s.outPay[p])]); });
+    }
+    if (flt.dir === 'all') kv.push([t('net'), fmtR(s.net), true]);
     doc.kv(kv);
 
-    var cin = Object.keys(s.cin).sort(function (a, b) { return s.cin[b] - s.cin[a]; });
-    doc.heading(t('income_by_cat'));
-    doc.table([{ h: t('category') }, { h: t('amount_r'), w: 110, a: 'r' }], cin.map(function (c) { return [catLabel(c), fmtR(s.cin[c])]; }),
-      { total: [t('total'), fmtR(s.inT)], empty: t('none') });
-    var cout = Object.keys(s.cout).sort(function (a, b) { return s.cout[b] - s.cout[a]; }).map(function (c) { return [catLabel(c), s.cout[c]]; });
-    if (s.dAmt) cout.push([t('fuel_diesel'), s.dAmt]);
-    if (s.pAmt) cout.push([t('fuel_petrol'), s.pAmt]);
-    doc.heading(t('expenses_by_cat'));
-    doc.table([{ h: t('category') }, { h: t('amount_r'), w: 110, a: 'r' }], cout.map(function (c) { return [c[0], fmtR(c[1])]; }),
-      { total: [t('total'), fmtR(s.outAll)], empty: t('none') });
+    if (flt.dir !== 'out') {
+      var cin = Object.keys(s.cin).sort(function (a, b) { return s.cin[b] - s.cin[a]; });
+      doc.heading(t('income_by_cat'));
+      doc.table([{ h: t('category') }, { h: t('amount_r'), w: 110, a: 'r' }], cin.map(function (c) { return [catLabel(c), fmtR(s.cin[c])]; }),
+        { total: [t('total'), fmtR(s.inT)], empty: t('none') });
+    }
+    if (flt.dir !== 'in') {
+      var cout = Object.keys(s.cout).sort(function (a, b) { return s.cout[b] - s.cout[a]; }).map(function (c) { return [catLabel(c), s.cout[c]]; });
+      if (s.dAmt) cout.push([t('fuel_diesel'), s.dAmt]);
+      if (s.pAmt) cout.push([t('fuel_petrol'), s.pAmt]);
+      doc.heading(t('expenses_by_cat'));
+      doc.table([{ h: t('category') }, { h: t('amount_r'), w: 110, a: 'r' }], cout.map(function (c) { return [c[0], fmtR(c[1])]; }),
+        { total: [t('total'), fmtR(s.outAll)], empty: t('none') });
+    }
 
     if (multiBr && Object.keys(s.br).length) {
       doc.heading(t('by_branch'));
@@ -1860,7 +2216,7 @@
       doc.note(t('vat_note'));
     }
     var pcs = cashSummary(F.from, F.to);
-    if (pcs.rec || pcs.spent || pcs.banked || pcs.drawn || pcs.start) {
+    if ((flt.pay === 'all' || flt.pay === 'cash') && (pcs.rec || pcs.spent || pcs.banked || pcs.drawn || pcs.start)) {
       doc.heading(t('cash_tracker'));
       doc.kv([[t('cash_start'), fmtR(pcs.start)], [t('cash_received'), fmtR(pcs.rec)], [t('cash_spent'), fmtR(pcs.spent)],
         [t('cash_banked'), fmtR(pcs.banked)], [t('cash_drawn'), fmtR(pcs.drawn)], [t('cash_end'), fmtR(pcs.end), true]]);
@@ -1919,9 +2275,26 @@
       doc.table([{ h: t('date'), w: 58 }, { h: t('what_kind'), w: 70 }, { h: t('animal'), w: 62 }, { h: t('details'), wrap: true }, { h: t('withdrawal_until'), w: 78 }, { h: t('healthy_again'), w: 66 }],
         s.health.map(function (x) {
           return [shortDate(x.date), t('ht_' + x.type), animalLabel(x.an) + (x.n > 1 ? ' (' + x.n + ')' : ''),
-            [x.who, x.problem, x.product, x.next ? t('next_on', { d: shortDate(x.next) }) : '', x.notes].filter(Boolean).join(' · '),
+            [x.who, x.problem, x.product, x.batch ? t('batch_short', { b: x.batch }) : '', x.next ? t('next_on', { d: shortDate(x.next) }) : '', x.notes].filter(Boolean).join(' · '),
             x.wd ? shortDate(addDays(x.date, x.wd)) : '', x.healed ? shortDate(x.healed) : (x.type === 'sick' ? t('sick') : '')];
         }), { size: 8 });
+    }
+    if (s.ops.length) {
+      doc.heading(t('field_work'));
+      doc.table([{ h: t('date'), w: 58 }, { h: t('op_land'), w: 80 }, { h: t('op_what'), w: 70 }, { h: 'ha', w: 36, a: 'r' }, { h: t('details'), wrap: true }, { h: t('withhold_until_col'), w: 72 }],
+        s.ops.map(function (o) {
+          return [shortDate(o.date), campName(o.camp), opLabel(o.type), o.ha ? fmtNum(o.ha, o.ha % 1 ? 1 : 0) : '',
+            [o.impl, o.product, o.batch ? t('batch_short', { b: o.batch }) : '', o.rate ? fmtNum(o.rate, o.rate % 1 ? 1 : 0) + (o.type === 'fert' ? ' kg/ha' : ' L/ha') : '',
+              o.qty ? fmtNum(o.qty, o.qty % 1 ? 1 : 0) + ' ' + t('unit_' + (o.unit || 't')) : '', o.notes].filter(Boolean).join(' · '),
+            o.wd ? shortDate(addDays(o.date, o.wd)) : ''];
+        }), { size: 8 });
+    }
+    if (s.services.length) {
+      doc.heading(t('sheet_services'));
+      var svT = s.services.reduce(function (a, x) { return a + (x.cost || 0); }, 0);
+      doc.table([{ h: t('date'), w: 58 }, { h: t('machine_col'), w: 90 }, { h: t('what_kind'), w: 66 }, { h: t('sv_what'), wrap: true }, { h: t('cost_r'), w: 70, a: 'r' }],
+        s.services.map(function (x) { return [shortDate(x.date), machineName(x.mach), t('sv_' + x.stype), [x.desc, x.meter, x.party].filter(Boolean).join(' · '), x.cost ? fmtR(x.cost) : '']; }),
+        { size: 8, total: [t('total'), '', '', '', fmtR(svT)] });
     }
     if (s.workdays.length) {
       doc.heading(t('sheet_daywork'));
@@ -2136,11 +2509,13 @@
       var amtN = num(F.amt), el;
       if ((k === 'amt') && (el = document.getElementById('live-vat'))) el.innerHTML = vatLine(amtN);
       if ((k === 'amt' || k === 'l') && (el = document.getElementById('live-ppl'))) el.innerHTML = pplLine(num(F.l), amtN);
+      if (k === 'l' && F.kind === 'fuse' && (el = document.getElementById('live-stock'))) el.innerHTML = fuseStockHtml();
+      if ((k === 'rate' || k === 'ha') && F.kind === 'op' && (el = document.getElementById('live-total'))) el.innerHTML = opTotalHtml();
     }
     if (V === 'reports' && (k === 'from' || k === 'to')) {
       F.preset = -1;
       document.querySelectorAll('[data-preset]').forEach(function (b) { b.classList.remove('on'); });
-      var s = summary(F.from, F.to);
+      var s = summary(F.from, F.to, rflt());
       document.getElementById('rsum').innerHTML = reportSummaryHtml(s, D.settings.vat);
       var none = !hasAny(s);
       document.querySelectorAll('[data-act=xls],[data-act=pdf],[data-act=shareXls],[data-act=sharePdf]').forEach(function (b) { b.disabled = none; });
@@ -2177,6 +2552,9 @@
     if (el.type === 'checkbox') F[k] = el.checked;
     else F[k] = el.value;
     if (k === 'cat' && F.kind === 'money' && F.cat !== '__new' && !F.id) F.vatIncl = !NO_VAT_DEFAULT[F.cat];
+    // re-check the spray withholding warning when the harvest date or land changes
+    if (k === 'camp' && F.kind === 'op') { var oc = campById(F.camp); if (oc && oc.ha) F.ha = numIn(oc.ha); }
+    if ((k === 'harvest' && F.kind === 'crop') || ((k === 'date' || k === 'camp') && F.kind === 'op')) return render();
     if (el.getAttribute('data-rr')) render();
     else liveUpdate(k);
   });
@@ -2194,6 +2572,8 @@
     if (mul && F) {
       var mk = mul.getAttribute('data-multi'), v = mul.getAttribute('data-v'), arr = F[mk] || (F[mk] = []), i = arr.indexOf(v);
       if (i > -1) arr.splice(i, 1); else arr.push(v);
+      // planting: fill in the hectares of the chosen land(s)
+      if (mk === 'lands' && F.kind === 'crop') { var lha = landsHa(arr); if (lha) F.ha = numIn(lha); }
       return render();
     }
     var pre = e.target.closest('[data-preset]');
@@ -2212,11 +2592,12 @@
       case 'tab': if (!isTab(V) && history.state && history.state.sub) { TAB = btn.getAttribute('data-tab'); history.back(); } else showTab(btn.getAttribute('data-tab')); break;
       case 'close': closeSub(); break;
       case 'new':
-        openNew(btn.getAttribute('data-kind'), { dir: btn.getAttribute('data-dir'), an: btn.getAttribute('data-an'), type: btn.getAttribute('data-type') });
+        openNew(btn.getAttribute('data-kind'), { dir: btn.getAttribute('data-dir'), an: btn.getAttribute('data-an'), type: btn.getAttribute('data-type'), mach: btn.getAttribute('data-mach') });
         if (btn.getAttribute('data-pay') && F) { F.pay = btn.getAttribute('data-pay'); render(); }
         break;
       case 'campNew': openNew(btn.getAttribute('data-kind'), { camp: btn.getAttribute('data-id'), dir: 'out' }); break;
       case 'camp': openSub('camp', { id: btn.getAttribute('data-id') }); break;
+      case 'machine': openSub('machine', { id: btn.getAttribute('data-id') }); break;
       case 'workers': if (V !== 'workers') openSub('workers', {}); break;
       case 'pending': if (V !== 'pending') openSub('pending', {}); break;
       case 'cash': if (V !== 'cash') openSub('cash', {}); break;
