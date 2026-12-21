@@ -1,10 +1,10 @@
 /* Offline cache for FarmLedger. Bump VERSION when you change any app file. */
-var VERSION = 'farmledger-v5';
-var SHELL = ['./', 'index.html', 'app.js', 'i18n.js', 'export.js', 'manifest.webmanifest',
+var VERSION = 'farmledger-v6';
+var SHELL = ['./', 'index.html', 'app.js', 'more.js', 'words.js', 'i18n.js', 'export.js', 'manifest.webmanifest',
              'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));
+  e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(SHELL.map(function (u) { return new Request(u, { cache: 'reload' }); })); }).then(function () { return self.skipWaiting(); }));
 });
 
 self.addEventListener('activate', function (e) {

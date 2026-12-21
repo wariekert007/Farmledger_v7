@@ -13,7 +13,13 @@ An offline farm money and management app for South African farmers, in English a
 - Daily farm diary with a reminder
 - Livestock numbers and crop plantings, including crops grown as feed for your own animals
 - Reports by month or SARS tax year, saved as Excel (.xlsx) or PDF, built on the device without internet
-- Backup and restore to move to a new phone
+- Individual animals next to the herd count: ear tags, breeding, weights and daily gain, plus milk and a vaccination programme
+- Grazing days per camp, a farm map, spray records, and soil, leaf and water tests
+- Stores for chemicals, fertiliser, seed and medicine, reduced by field work and treatments (warns, never blocks)
+- Who owes whom, invoices as PDF, budget against actual, and profit per land
+- Worker leave and payslips, a task list, and machine services by hours or kilometres
+- An optional PIN, more than one farm, and a sample farm to try
+- Backup and restore to move to a new phone; a restore can be undone
 
 Everything is stored on the device only. Nothing is uploaded.
 

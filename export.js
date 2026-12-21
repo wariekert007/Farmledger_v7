@@ -29,7 +29,7 @@
     var dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
     var dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
     files.forEach(function (f) {
-      var name = enc.encode(f[0]), data = enc.encode(f[1]), crc = crc32(data);
+      var name = enc.encode(f[0]), data = typeof f[1] === 'string' ? enc.encode(f[1]) : f[1], crc = crc32(data);
       var lh = new DataView(new ArrayBuffer(30));
       lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true);
       lh.setUint16(8, 0, true); lh.setUint16(10, dosTime, true); lh.setUint16(12, dosDate, true);
@@ -490,5 +490,5 @@
     return new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/calendar' });
   }
 
-  window.FX = { xlsx: xlsx, PDF: PDF, ics: ics };
+  window.FX = { xlsx: xlsx, zip: zipStore, PDF: PDF, ics: ics };
 })();

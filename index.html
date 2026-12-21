@@ -188,6 +188,16 @@
   .tick.on { background: var(--pos); border-color: var(--pos); color: #fff; }
   .sickrow .plain .row { display: flex; }
 
+  /* Extra screens */
+  .tools .qa { position: relative; }
+  .tools .badge { position: absolute; top: 6px; right: 6px; }
+  .iline { display: grid; grid-template-columns: 1fr 1fr 44px; gap: 8px; margin-top: 10px; }
+  .iline input:first-child { grid-column: 1 / -1; }
+  details.help { border-top: 1px solid var(--line); padding: 4px 0; }
+  details.help:first-child { border-top: 0; }
+  details.help summary { cursor: pointer; font-weight: 650; min-height: 44px; display: flex; align-items: center; }
+  details.help p { margin: 0 0 12px; white-space: pre-line; }
+
   /* Herd */
   .herd { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; margin-top: 12px; }
   .hc { flex-direction: column; gap: 2px; background: var(--soft); min-height: 72px; padding: 10px 6px; }
@@ -256,7 +266,9 @@
 <input type="file" id="restoreFile" accept=".json,application/json" class="hidden">
 <noscript>Please enable JavaScript to use FarmLedger.</noscript>
 <script src="i18n.js"></script>
+<script src="words.js"></script>
 <script src="export.js"></script>
+<script src="more.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

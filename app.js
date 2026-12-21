@@ -5,7 +5,8 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
+  var DATA_V = 2;        // data format; a backup with a higher number is refused
   var I18N = window.FL_I18N;
   var FX = window.FX;
   var app = document.getElementById('app');
@@ -15,6 +16,7 @@
   var V = 'home';        // current view (a tab, or a sub view: form, reports, settings)
   var F = null;          // state for the current form / sub view
   var LS = { money: { ym: null, dir: 'all' }, fuel: { ym: null }, rain: { n: 30 }, diary: { n: 20, q: '' }, stock: { n: 15 }, health: { n: 10 }, ops: { n: 15 }, workdays: { n: 15 }, cash: { ym: null }, bank: { ym: null } };
+  var M = null;          // extra screens (more.js)
   var confirmKey = '';   // "tap again" confirmations
 
   /* ================================================================ */
@@ -92,7 +94,11 @@
   /* ================================================================ */
   /* Storage (IndexedDB, with localStorage fallback)                   */
   /* ================================================================ */
-  var DB_NAME = 'farmledger', STORE = 'kv', PHOTOS = 'photos', LS_KEY = 'farmledger.data', useLS = false, dbp = null;
+  var DB_NAME = 'farmledger', STORE = 'kv', PHOTOS = 'photos', LS_KEY = 'farmledger.data', USED = 'farmledger.used', useLS = false, dbp = null;
+  var FARMS = { cur: 'main', list: [{ id: 'main', name: '' }] };   // farms on this device; each has its own data record
+  var undoDate = '', persisted = null;
+  var chan = window.BroadcastChannel ? new BroadcastChannel('farmledger') : null;
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function getDB() {
     if (!dbp) dbp = new Promise(function (res, rej) {
       if (!window.indexedDB) return rej(new Error('no indexedDB'));
@@ -107,35 +113,68 @@
     });
     return dbp;
   }
-  function loadData() {
+  function dataKey(id) { id = id || FARMS.cur; return id === 'main' ? 'data' : 'data:' + id; }
+  function undoKey(id) { return 'undo:' + (id || FARMS.cur); }
+  function lsKey(key) { return key === 'data' ? LS_KEY : LS_KEY + '.' + key; }
+  function kvGet(key) {
+    if (useLS) return Promise.resolve(JSON.parse(lsGet(lsKey(key))));
     return getDB().then(function (db) {
       return new Promise(function (res, rej) {
-        var q = db.transaction(STORE, 'readonly').objectStore(STORE).get('data');
+        var q = db.transaction(STORE, 'readonly').objectStore(STORE).get(key);
         q.onsuccess = function () { res(q.result); };
         q.onerror = function () { rej(q.error); };
       });
-    }).catch(function () {
-      useLS = true;
-      try { return JSON.parse(localStorage.getItem(LS_KEY)); } catch (e) { return null; }
     });
   }
-  function save() {
-    var copy = JSON.parse(JSON.stringify(D));
+  // Writes all pairs [key, value] in one transaction; value undefined deletes the key
+  function kvPut(pairs) {
     if (useLS) {
-      try { localStorage.setItem(LS_KEY, JSON.stringify(copy)); return Promise.resolve(true); }
-      catch (e) { toast(t('err_save') + ' ' + e.message); return Promise.resolve(false); }
+      return new Promise(function (res) {
+        pairs.forEach(function (p) { if (p[1] === undefined) localStorage.removeItem(lsKey(p[0])); else localStorage.setItem(lsKey(p[0]), JSON.stringify(p[1])); });
+        res(true);
+      });
     }
     return getDB().then(function (db) {
       return new Promise(function (res, rej) {
-        var tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).put(copy, 'data');
-        tx.oncomplete = function () { res(true); };
+        var tx = db.transaction(STORE, 'readwrite'), st = tx.objectStore(STORE);
+        pairs.forEach(function (p) { if (p[1] === undefined) st.delete(p[0]); else st.put(p[1], p[0]); });
+        tx.oncomplete = function () { try { localStorage.setItem(USED, '1'); } catch (e) {} res(true); };
         // a full disk aborts the transaction at commit without firing onerror
         tx.onerror = tx.onabort = function () { rej(tx.error || new Error('aborted')); };
       });
-    }).catch(function (e) { toast(t('err_save') + ' ' + (e && e.message || '')); return false; });
+    });
   }
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+  function loadData() {
+    return getDB().catch(function (e) {
+      // This device had records in the normal storage: never show an empty app instead
+      if (lsGet(USED)) throw e;
+      useLS = true;
+    }).then(function () { return kvGet('farms'); }).then(function (f) {
+      if (f && Array.isArray(f.list) && f.list.length) FARMS = f;
+      return loadFarm();
+    });
+  }
+  function loadFarm() {
+    return Promise.all([kvGet(dataKey()), kvGet(undoKey())]).then(function (r) { undoDate = r[1] ? r[1].date : ''; return r[0]; });
+  }
+  function save() {
+    var pairs = [[dataKey(), JSON.parse(JSON.stringify(D))]], me = FARMS.list.filter(function (f) { return f.id === FARMS.cur; })[0], farm = FARMS.cur;
+    if (me && me.name !== D.settings.farm) { me.name = D.settings.farm; pairs.push(['farms', FARMS]); }
+    return kvPut(pairs).then(function () { if (chan) chan.postMessage(farm); return true; })
+      .catch(function (e) { toast(t('err_save') + ' ' + (e && e.message || '')); return false; });
+  }
+  // Another window saved: take over its records so this one cannot overwrite them
+  if (chan) chan.onmessage = function (e) {
+    if (!D) return;
+    kvGet('farms').then(function (f) {
+      if (!f) return;
+      if (!f.list.some(function (x) { return x.id === FARMS.cur; })) return location.reload();
+      FARMS = { cur: FARMS.cur, list: f.list };
+    }).catch(function () {});
+    if (e.data !== FARMS.cur) return;
+    loadFarm().then(function (d) { if (!d) return; D = normalise(d); if (V !== 'form' && V !== 'settings' && V !== 'budget') render(); }).catch(function () {});
+  };
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then(function (ok) { persisted = ok; }).catch(function () {});
 
   /* Slip photos: kept in their own store, the records only hold the photo id */
   function photoTx(mode, fn) {
@@ -185,29 +224,92 @@
     });
   }
 
+  /* Farms on this device ------------------------------------------------ */
+  function photoIds(sets) {
+    var ids = {};
+    sets.forEach(function (d) { if (d) PHOTO_COLLS.forEach(function (k) { (d[k] || []).forEach(function (x) { if (x.photo) ids[x.photo] = 1; }); }); });
+    return ids;
+  }
+  // Deletes photos, except those another farm or a safety copy still uses
+  function dropPhotos(ids) {
+    if (useLS || !Object.keys(ids).length) return Promise.resolve();
+    return Promise.all(FARMS.list.map(function (f) { return Promise.all([kvGet(dataKey(f.id)), kvGet(undoKey(f.id))]); })).then(function (all) {
+      var keep = photoIds([].concat.apply([], all.map(function (p) { return [p[0], p[1] && p[1].d]; })));
+      return Promise.all(Object.keys(ids).filter(function (k) { return !keep[k]; }).map(photoDel));
+    }).catch(function () {});
+  }
+  function goHome() {
+    F = null; V = TAB = 'home'; confirmKey = '';
+    if (history.state && history.state.sub) history.back();
+    render(); window.scrollTo(0, 0);
+  }
+  // Makes another farm the current one; nothing changes when it cannot be read
+  function useFarms(next, pairs) {
+    var old = FARMS, oldUndo = undoDate;
+    return kvPut(pairs.concat([['farms', next]])).then(function () { FARMS = next; return loadFarm(); }).then(function (d) {
+      D = normalise(d); photoUrls = {};
+      if (chan) chan.postMessage('farms');
+      if (D.settings.setup) runRecurring();
+      goHome();
+      return true;
+    }).catch(function (e) { FARMS = old; undoDate = oldUndo; toast(t('err_save') + ' ' + (e && e.message || '')); return false; });
+  }
+  function openFarm(id) { if (id !== FARMS.cur) useFarms({ cur: id, list: FARMS.list }, []); }
+  function addFarm() {
+    var id = uid(), d = blank();
+    d.settings.lang = L();
+    useFarms({ cur: id, list: FARMS.list.concat([{ id: id, name: '' }]) }, [[dataKey(id), d]]);
+  }
+  // Erases the current farm and opens the next one, or starts over
+  function wipeFarm() {
+    var id = FARMS.cur, rest = FARMS.list.filter(function (f) { return f.id !== id; }), lang = L();
+    kvGet(undoKey(id)).catch(function () {}).then(function (u) {
+      var ids = photoIds([D, u && u.d]), pairs = [[dataKey(id), undefined], [undoKey(id), undefined]], fresh = blank();
+      fresh.settings.lang = lang;
+      if (!rest.length) pairs.push(['data', fresh]);
+      return useFarms(rest.length ? { cur: rest[0].id, list: rest } : { cur: 'main', list: [{ id: 'main', name: '' }] }, pairs)
+        .then(function (ok) { if (ok) dropPhotos(ids); });
+    });
+  }
+  // Forgotten PIN: every farm on this device goes
+  function eraseAll() {
+    var pairs = []; FARMS.list.forEach(function (f) { pairs.push([dataKey(f.id), undefined], [undoKey(f.id), undefined]); });
+    useFarms({ cur: 'main', list: [{ id: 'main', name: '' }] }, pairs).then(function (ok) { if (ok && !useLS) photoClear(); });
+  }
+
   function blank() {
     var lang = /^af/i.test(navigator.language || '') ? 'af' : 'en';
-    return {
-      app: 'FarmLedger', v: 1,
+    var b = {
+      app: 'FarmLedger', v: DATA_V,
       settings: { setup: false, lang: lang, farm: '', owner: '', types: [], vat: false, vatRate: 15, vatNo: '',
-                  yearEnd: 2, rainStart: 7, remind: true, remindTime: '18:00', cats: { 'in': [], out: [] }, lastBackup: '' },
-      money: [], fuel: [], rain: [], diary: [], crops: [], stock: [],
-      fuse: [], camps: [], health: [], recur: [], workers: [], workdays: [], cashmoves: [], ops: [], machines: [], services: []
+                  yearEnd: 2, rainStart: 7, remind: true, remindTime: '18:00', cats: { 'in': [], out: [] }, lastBackup: '', address: '', bank: '', consump: false }
     };
+    LISTS.forEach(function (k) { b[k] = []; });
+    return b;
   }
   function normalise(d) {
     var b = blank();
     if (!d || typeof d !== 'object') return b;
     d.settings = Object.assign(b.settings, d.settings || {});
-    if (!d.settings.cats || !d.settings.cats.out) d.settings.cats = { 'in': [], out: [] };
+    ['in', 'out'].forEach(function (k) {
+      var c = d.settings.cats && d.settings.cats[k];
+      if (!d.settings.cats || typeof d.settings.cats !== 'object') d.settings.cats = {};
+      d.settings.cats[k] = Array.isArray(c) ? c.filter(function (x) { return typeof x === 'string'; }) : [];
+    });
+    d.settings.types = Array.isArray(d.settings.types) ? d.settings.types.filter(function (k) { return TYPES.some(function (x) { return x.k === k; }); }) : [];
+    if (!I18N[d.settings.lang]) d.settings.lang = 'en';
     LISTS.forEach(function (k) { if (!Array.isArray(d[k])) d[k] = []; });
-    d.app = 'FarmLedger'; d.v = 1;
+    d.app = 'FarmLedger'; d.v = DATA_V;
     return d;
   }
-  var LISTS = ['money', 'fuel', 'rain', 'diary', 'crops', 'stock', 'fuse', 'camps', 'health', 'recur', 'workers', 'workdays', 'cashmoves', 'ops', 'machines', 'services'];
+  var LISTS = ['money', 'fuel', 'rain', 'diary', 'crops', 'stock', 'fuse', 'camps', 'health', 'recur', 'workers', 'workdays', 'cashmoves', 'ops', 'machines', 'services',
+    'animals', 'breeds', 'weights', 'milk', 'plans', 'items', 'imoves', 'tests', 'bills', 'budgets', 'leave', 'payslips', 'tasks'];
+  var PHOTO_COLLS = ['money', 'fuel', 'tests'];
   var COLL = { money: 'money', fuel: 'fuel', rain: 'rain', diary: 'diary', crop: 'crops', stock: 'stock',
                fuse: 'fuse', camp: 'camps', health: 'health', recur: 'recur', worker: 'workers', workday: 'workdays', cashmove: 'cashmoves',
-               op: 'ops', machine: 'machines', service: 'services' };
+               op: 'ops', machine: 'machines', service: 'services',
+               animal: 'animals', breed: 'breeds', weight: 'weights', milk: 'milk', plan: 'plans', item: 'items', imove: 'imoves', test: 'tests', bill: 'bills', invoice: 'bills',
+               leave: 'leave', payslip: 'payslips', task: 'tasks' };
 
   /* ================================================================ */
   /* Helpers                                                           */
@@ -249,7 +351,7 @@
     var i = s[0].replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
     return (neg ? '-' : '') + i + (dec ? (L() === 'af' ? ',' : '.') + s[1] : '');
   }
-  function fmtR(n) { n = Number(n) || 0; return (n < 0 ? '-' : '') + 'R ' + fmtNum(Math.abs(n), 2); }
+  function fmtR(n) { if (M && M.locked()) return 'R •••'; n = Number(n) || 0; return (n < 0 ? '-' : '') + 'R ' + fmtNum(Math.abs(n), 2); }
   function fmtL(n) { return fmtNum(n, n % 1 ? 1 : 0) + ' L'; }
   function fmtMm(n) { return fmtNum(n, n % 1 ? 1 : 0) + ' mm'; }
   function numIn(n) { return n == null || n === '' || isNaN(n) ? '' : (L() === 'af' ? String(n).replace('.', ',') : String(n)); }
@@ -271,7 +373,7 @@
   function treeTypes() { return TYPES.filter(function (x) { return x.tree && D.settings.types.indexOf(x.k) > -1; }).map(function (x) { return x.k; }); }
   function animalTypes() {
     var list = TYPES.filter(function (x) { return x.animal && D.settings.types.indexOf(x.k) > -1; }).map(function (x) { return x.k; });
-    D.stock.forEach(function (s) { if (list.indexOf(s.an) < 0) list.push(s.an); });
+    D.stock.concat(D.animals).forEach(function (s) { if (list.indexOf(s.an) < 0) list.push(s.an); });
     return list;
   }
   function catsFor(dir, keep) {
@@ -608,7 +710,7 @@
   }
   function openSub(view, state) {
     state = state || {};
-    if (view === 'form' && !isTab(V) && V !== 'form' && V !== 'reports' && V !== 'settings') state.back = { v: V, f: F };
+    if (!isTab(V) && V !== 'form' && V !== 'reports' && V !== 'settings') state.back = { v: V, f: F };
     V = view; F = state; confirmKey = '';
     if (!(history.state && history.state.sub)) history.pushState({ sub: 1 }, '');
     render(); window.scrollTo(0, 0);
@@ -628,12 +730,23 @@
   /* Render                                                            */
   /* ================================================================ */
   function render() {
+    try { draw(); } catch (e) { console.error(e); crash('crash_sub'); }
+  }
+  // Last resort when a screen cannot be drawn or the records cannot be read: never hide the data
+  function crash(key) {
+    app.innerHTML = '<div class="card warnc" style="display:block"><strong>' + esc(t('crash_t')) + '</strong><p>' + esc(t(key)) + '</p><div class="two">' +
+      (D ? '<button class="primary" data-act="backup">' + esc(t('crash_copy')) + '</button>' : '') + '<button class="secondary" id="crashAgain">' + esc(t('crash_again')) + '</button></div></div>';
+    document.getElementById('crashAgain').onclick = function () { location.reload(); };
+  }
+  function draw() {
     document.documentElement.lang = L();
     var setup = !D.settings.setup;
     document.body.classList.toggle('nonav', setup);
     renderHeader(setup);
     renderNav(setup);
+    if (M.lockedView(V)) return M.lockScreen();
     if (setup) return setupScreen();
+    if (M.VIEWS[V]) return M.show(V);
     switch (V) {
       case 'home': return home();
       case 'money': return moneyList();
@@ -660,6 +773,7 @@
     h += '<button id="installBtn" class="secondary small' + (installEvt ? '' : ' hidden') + '" type="button" data-act="install">' + esc(t('install')) + '</button>';
     if (!setup && isTab(V)) {
       h += '<button class="secondary small" data-act="reports">' + ico(IC.reports, 18) + '<span class="hide-xs">' + esc(t('reports')) + '</span></button>';
+      h += '<button class="icon" data-act="go" data-v="help" aria-label="' + esc(t('v_help')) + '"><b aria-hidden="true">?</b></button>';
       h += '<button class="icon" data-act="settings" aria-label="' + esc(t('settings')) + '">' + ico(IC.settings) + '</button>';
     }
     document.getElementById('hdr').innerHTML = h + '</div>';
@@ -667,6 +781,8 @@
   function subTitle() {
     if (V === 'reports') return t('reports');
     if (V === 'settings') return t('settings');
+    if (M.VIEWS[V]) return M.title(V);
+    if (V === 'form' && M.SPEC[F.kind]) return t(F.id ? 'edit' : 'add') + ': ' + t('k_' + F.kind).toLowerCase();
     if (V === 'form') return t((F.id ? 'edit_' : 'new_') + F.kind + (F.kind === 'money' || F.kind === 'recur' ? '_' + F.dir : '') + (F.kind === 'health' ? '_' + F.type : ''));
     if (V === 'camp') { var c = campById(F.id); return c ? c.name : t('camps'); }
     if (V === 'machine') { var mc = machineById(F.id); return mc ? mc.name : t('machinery'); }
@@ -699,6 +815,8 @@
       '<div style="margin-top:22px"><button class="primary" data-act="finishSetup">' + esc(t('start_using')) + '</button></div>' +
       '<p class="muted center" style="margin-top:16px">' + esc(t('stored_here')) + '</p>' +
       '<button class="text" data-act="restorePick">' + esc(t('restore_backup')) + '</button>' +
+      '<button class="text" data-act="demoStart">' + esc(t('demo_try')) + '</button>' +
+      FARMS.list.filter(function (f) { return f.id !== FARMS.cur; }).map(function (f) { return '<button class="text" data-act="farmOpen" data-id="' + esc(f.id) + '">' + esc(t('farm_open') + ': ' + (f.name || t('farm_noname'))) + '</button>'; }).join('') +
       '</div>';
     app.innerHTML = h;
   }
@@ -715,13 +833,14 @@
     var now = new Date(), ym = today().slice(0, 7);
     var m = summary(ym + '-01', dateStr(new Date(now.getFullYear(), now.getMonth() + 1, 0)));
     var h = '';
+    if (D.settings.demo) h += '<div class="card warnc"><div class="grow">' + esc(t('demo_note')) + '</div><button class="secondary small" data-act="demoEnd">' + esc(t(confirmKey === 'demo' ? 'delete_again' : 'demo_end')) + '</button></div>';
     if (D.settings.remind && !wroteDiaryToday()) {
       h += '<div class="card nudge">' + ico(IC.diary, 26) + '<div class="grow"><strong>' + esc(t('diary_nudge')) + '</strong>' +
         '<div class="muted">' + esc(t('diary_nudge_sub')) + '</div></div>' +
         '<button class="primary small" data-act="new" data-kind="diary">' + esc(t('write')) + '</button></div>';
     }
     var last = D.settings.lastBackup, days = last ? Math.floor((Date.now() - parseD(last).getTime()) / 864e5) : 999;
-    if (totalEntries() >= 10 && days > 30) {
+    if (totalEntries() >= 10 && days > 30 && !D.settings.demo) {
       h += '<div class="card warnc"><div class="grow"><strong>' + esc(t('backup_nudge')) + '</strong><div class="muted">' +
         esc(last ? t('backup_last', { d: shortDate(last) }) : t('backup_never')) + '</div></div>' +
         '<button class="secondary small" data-act="backup">' + esc(t('backup_now')) + '</button></div>';
@@ -732,7 +851,7 @@
       qa('fuel', '', IC.fuel, t('q_fuel')) + qa('fuse', '', IC.tractor, t('q_fuse')) + qa('rain', '', IC.rain, t('q_rain'), 'b') + qa('diary', '', IC.diary, t('q_diary')) +
       (hasAnimals() ? qa('stock', '', IC.cow, t('q_stock')) + qa('health', '', IC.med, t('q_health'), 'r', 'sick') : '') +
       (hasCrops() ? qa('crop', '', IC.sprout, t('q_crop')) + qa('op', '', IC.map, t('q_op')) : '') +
-      '</div>';
+      qa('task', '', IC.check, t('k_task')) + '</div>';
 
     h += '<div class="grid">';
 
@@ -800,13 +919,14 @@
       var over = sv.next < tdy;
       rows.push(['machine', sv.mach, IC.tractor, t(over ? 'alert_service_over' : 'alert_service', { m: machineName(sv.mach) }), shortDate(sv.next), over ? 'r' : '']);
     });
+    rows = rows.concat(M.alerts());
     if (np.length) rows.push(['pending', '', IC.cam, t('alert_photos', { n: np.length }), t('alert_photos_sub'), '']);
     // no rand amount here: money stays under Financial
     if (owedN) rows.push(['workers', '', IC.people, t('alert_owed_n', { n: owedN }), t('alert_owed_where'), '']);
     if (!rows.length) return '';
     return '<div class="card alerts">' + rows.map(function (r) {
       var attrs = r[0] === 'tab' ? 'data-act="tab" data-tab="' + r[1] + '"' : r[0] === 'edit' ? 'data-act="edit" data-kind="' + r[1] + '" data-id="' + esc(r[6]) + '"' :
-        r[0] === 'machine' ? 'data-act="machine" data-id="' + esc(r[1]) + '"' : 'data-act="' + r[0] + '"';
+        r[0] === 'go' ? 'data-act="go" data-v="' + r[1] + '"' : r[0] === 'machine' ? 'data-act="machine" data-id="' + esc(r[1]) + '"' : 'data-act="' + r[0] + '"';
       return '<button class="arow ' + r[5] + '" ' + attrs + '>' + ico(r[2], 22) + '<span class="grow"><b>' + esc(r[3]) + '</b><span class="muted">' + esc(r[4]) + '</span></span>' + ico(IC.next, 18) + '</button>';
     }).join('') + '</div>';
   }
@@ -814,6 +934,7 @@
   /* List items (shared) ------------------------------------------------ */
   function itemHtml(kind, x, withKind, noAmt) {
     var title = '', sub = [], right = '', cls = '';
+    if (M.SPEC[kind]) { var mi = M.item(kind, x); title = mi.title; sub = mi.sub; right = mi.right || ''; cls = mi.cls || ''; }
     if (kind === 'money') {
       title = x.desc || catLabel(x.cat);
       sub = [niceDate(x.date), x.pay ? t('pay_' + x.pay) : '', x.desc ? catLabel(x.cat) : '', D.settings.types.length > 1 ? branchLabel(x.br) : '', x.party];
@@ -828,7 +949,7 @@
       title = x.text.length > 70 ? x.text.slice(0, 70) + '…' : x.text; sub = [niceDate(x.date)];
     } else if (kind === 'stock') {
       title = (x.ev === 'count' || x.ev === 'moved' ? '' : (STOCK_SIGN[x.ev] > 0 ? '+' : '−')) + fmtNum(x.n, 0) + ' ' + animalLabel(x.an).toLowerCase();
-      sub = [niceDate(x.date), t('ev_' + x.ev) + (x.ev === 'moved' && x.camp ? ': ' + campName(x.camp) : ''), x.notes];
+      sub = [niceDate(x.date), t('ev_' + x.ev) + (x.ev === 'moved' ? ': ' + [x.from ? campName(x.from) : '', x.camp ? campName(x.camp) : ''].filter(Boolean).join(' → ') : ''), x.notes];
     } else if (kind === 'fuse') {
       title = fmtL(x.l) + ' ' + t(x.kind).toLowerCase() + ' → ' + (x.mach || '?');
       sub = [niceDate(x.date), jobLabel(x.job), x.camp ? campName(x.camp) : '', x.hrs ? t('hours_short', { h: x.hrs }) : ''];
@@ -841,7 +962,7 @@
       title = opLabel(x.type) + ' · ' + (campName(x.camp) || '?');
       sub = [niceDate(x.date), x.ha ? fmtNum(x.ha, x.ha % 1 ? 1 : 0) + ' ha' : '', x.impl, x.product, x.batch ? t('batch_short', { b: x.batch }) : '',
         x.rate ? fmtNum(x.rate, x.rate % 1 ? 1 : 0) + (x.type === 'fert' ? ' kg/ha' : ' L/ha') : '',
-        x.qty ? fmtNum(x.qty, x.qty % 1 ? 1 : 0) + ' ' + t('unit_' + (x.unit || 't')) : '',
+        x.qty ? fmtNum(x.qty, x.qty % 1 ? 1 : 0) + ' ' + t('unit_' + (x.unit || 't')) : '', x.grade, x.packhouse, x.target,
         x.type === 'spray' && x.wd ? t('withhold_until_col') + ' ' + shortDate(addDays(x.date, x.wd)) : '', x.notes];
     } else if (kind === 'service') {
       title = (withKind ? machineName(x.mach) + ': ' : '') + x.desc;
@@ -871,6 +992,7 @@
       '<button class="secondary" data-act="pending"' + (np ? '' : ' disabled') + '>' + ico(IC.cam, 20) + esc(t('slips_needed')) + (np ? ' <span class="badge">' + np + '</span>' : '') + '</button></div>';
     h += '<div class="two-btn"><button class="secondary" data-act="cash">' + ico(IC.coins, 20) + esc(t('cash_tracker')) + '</button>' +
       '<button class="secondary" data-act="bank">' + ico(IC.bank, 20) + esc(t('bank_check')) + '</button></div>';
+    h += M.moneyTiles();
     h += '<div class="card">' + monthNav('money', ym) +
       '<div class="stats">' + stat(t('income'), fmtR(tin), 'pos') + stat(t('expenses'), fmtR(tout), 'neg') + stat(t('net'), fmtR(tin - tout), tin - tout >= 0 ? 'pos' : 'neg') + '</div>' +
       '<div class="filter">' + [['all', t('all')], ['in', t('income')], ['out', t('expenses')]].map(function (o) {
@@ -984,12 +1106,13 @@
   function farmScreen() {
     var h = '';
     if (!hasAnimals() && !hasCrops()) h += '<div class="card"><p style="margin-top:0">' + esc(t('farm_none')) + '</p><button class="secondary" data-act="settings">' + esc(t('settings')) + '</button></div>';
+    h += M.farmTiles();
     if (hasAnimals()) {
       var hc = herd(), an = animalTypes();
       h += '<div class="card"><div class="row"><strong>' + esc(t('livestock')) + '</strong>' +
         '<button class="secondary small" data-act="new" data-kind="stock">' + ico(IC.plus, 18) + esc(t('record')) + '</button></div>' +
         '<div class="herd">' + an.map(function (a) {
-          return '<button class="hc" data-act="new" data-kind="stock" data-an="' + a + '"><b>' + fmtNum(hc[a] || 0, 0) + '</b><span>' + esc(animalLabel(a)) + '</span></button>';
+          return '<button class="hc" data-act="new" data-kind="stock" data-an="' + esc(a) + '"><b>' + fmtNum(hc[a] || 0, 0) + '</b><span>' + esc(animalLabel(a)) + '</span></button>';
         }).join('') + '</div><div class="hint">' + esc(t('herd_hint')) + '</div>';
       var mv = D.stock.slice().sort(byDateDesc);
       if (mv.length) {
@@ -1061,7 +1184,7 @@
       '<p style="margin:10px 0 0">' + esc([m.model, m.reg, m.year ? String(m.year) : ''].filter(Boolean).join(' · ')) + '</p>' +
       (m.notes ? '<p class="muted" style="margin:8px 0 0;white-space:pre-wrap">' + esc(m.notes) + '</p>' : '') +
       '<div class="stats">' + stat(t('service_history'), String(sv.length)) + stat(t('costs'), fmtR(cost), 'neg') +
-      stat(t('next_service'), ls && ls.next ? esc(shortDate(ls.next)) : '–', ls && ls.next && ls.next < today() ? 'neg' : '') + '</div></div>';
+      stat(t('next_service'), ls && ls.next ? (ls.nextM ? '' : esc(shortDate(ls.next))) + (ls.nextM ? esc(shortDate(ls.next) + ' / ' + fmtNum(ls.nextM, 0)) : '') : ls && ls.nextM ? fmtNum(ls.nextM, 0) : '–', ls && ls.next && ls.next < today() ? 'neg' : '') + '</div>' + M.machStats(m) + '</div>';
     h += '<button class="primary" data-act="new" data-kind="service" data-mach="' + esc(m.id) + '">' + ico(IC.plus) + esc(t('new_service')) + '</button>';
     h += '<div class="card" style="margin-top:14px"><strong>' + esc(t('service_history')) + '</strong>';
     h += sv.length ? '<div class="list">' + sv.map(function (x) { return itemHtml('service', x); }).join('') + '</div>' : '<p class="muted" style="margin:8px 0 0">' + esc(t('mach_empty')) + '</p>';
@@ -1166,6 +1289,7 @@
           '<span class="muted">' + esc(t('days_ago', { n: days })) + '</span></div><div class="muted">' + esc(t('moved_in_on', { d: niceDate(m.date) }) + (m.notes ? ' · ' + m.notes : '')) + '</div></button>';
       }).join('') + '</div></div>';
     }
+    h += M.campExtra(c);
     if (all.crops.length) h += '<div class="card"><strong>' + esc(t('crops')) + '</strong><div class="list">' + all.crops.map(cropItem).join('') + '</div></div>';
     var ops = D.ops.filter(function (o) { return o.camp === c.id; }).sort(byDateDesc);
     if (ops.length) h += '<div class="card"><strong>' + esc(t('field_work')) + '</strong><div class="list">' + ops.slice(0, 30).map(function (o) { return itemHtml('op', o); }).join('') + '</div></div>';
@@ -1180,7 +1304,7 @@
   function workersScreen() {
     var owed = owedByWorker(), act = D.workers.filter(function (w) { return w.on !== false; }).sort(function (a, b) { return a.name.localeCompare(b.name); });
     var old = D.workers.filter(function (w) { return w.on === false; });
-    var h = '<button class="primary" data-act="new" data-kind="workday"' + (act.length ? '' : ' disabled') + '>' + ico(IC.plus) + esc(t('record_workday')) + '</button>';
+    var h = '<button class="primary" data-act="new" data-kind="workday"' + (act.length ? '' : ' disabled') + '>' + ico(IC.plus) + esc(t('record_workday')) + '</button><button class="secondary" style="margin-top:10px" data-act="go" data-v="staff">' + ico(IC.diary, 20) + esc(t('v_staff')) + '</button>';
     h += '<div class="card" style="margin-top:14px"><div class="row"><strong>' + esc(t('workers')) + '</strong>' +
       '<button class="secondary small" data-act="new" data-kind="worker">' + ico(IC.plus, 18) + esc(t('add_worker')) + '</button></div>';
     if (!act.length) h += '<p class="muted" style="margin:10px 0 0">' + esc(t('workers_empty')) + '</p>';
@@ -1190,7 +1314,7 @@
         '<span class="muted">' + esc(t('per_day', { r: fmtR(w.rate) }) + (o ? ' · ' + t('owed_line', { n: fmtNum(o.days, o.days % 1 ? 1 : 0), r: fmtR(o.amt) }) : ' · ' + t('nothing_owed'))) + '</span></button>' +
         (o ? '<button class="secondary small g" data-act="payWorker" data-id="' + esc(w.id) + '">' + esc(confirmKey === 'pay:' + w.id ? t('pay_confirm', { r: fmtR(o.amt) }) : t('pay')) + '</button>' : '') + '</div>';
     }).join('') + '</div>';
-    if (old.length) h += '<div class="hint">' + esc(t('former_workers')) + ': ' + old.map(function (w) { return w.name; }).join(', ') + '</div>';
+    if (old.length) h += '<div class="hint">' + esc(t('former_workers')) + ': ' + esc(old.map(function (w) { return w.name; }).join(', ')) + '</div>';
     h += '</div>';
     var days = D.workdays.slice().sort(byDateDesc);
     h += '<div class="card"><strong>' + esc(t('workdays')) + '</strong>';
@@ -1212,8 +1336,9 @@
     if (!owed) return;
     if (confirmKey !== 'pay:' + id) { confirmKey = 'pay:' + id; return render(); }
     confirmKey = '';
-    D.workdays.forEach(function (wd) { wd.people.forEach(function (p) { if (p.w === id && !p.paid) p.paid = true; }); });
-    D.money.push({ id: uid(), ts: Date.now(), date: today(), dir: 'out', amt: r2(owed.amt), cat: 'wages', br: defaultBranch(), pay: 'cash',
+    var mid = uid();   // pm links each paid day to this payment
+    D.workdays.forEach(function (wd) { wd.people.forEach(function (p) { if (p.w === id && !p.paid) { p.paid = true; p.pm = mid; } }); });
+    D.money.push({ id: mid, ts: Date.now(), date: today(), dir: 'out', amt: r2(owed.amt), cat: 'wages', br: defaultBranch(), pay: 'cash',
       desc: t('day_wages_desc', { n: fmtNum(owed.days, owed.days % 1 ? 1 : 0) }), party: workerName(id), ref: '', vat: 0 });
     save(); toast(t('paid_saved', { r: fmtR(owed.amt) })); render();
   }
@@ -1297,6 +1422,7 @@
   function openNew(kind, opts) {
     opts = opts || {};
     var s = { kind: kind, date: today() };
+    if (M.SPEC[kind]) { if (opts.camp) opts.ref = opts.camp; M.initNew(kind, s, opts); return openSub('form', s); }
     if (kind === 'money' || kind === 'recur') {
       s.dir = opts.dir || 'out'; s.cat = catsFor(s.dir)[0]; s.br = defaultBranch(); s.vatIncl = !NO_VAT_DEFAULT[s.cat]; s.pay = lastPay(s.dir);
       if (kind === 'recur') { s.day = String(Math.min(28, new Date().getDate())); s.on = true; }
@@ -1307,14 +1433,14 @@
     } else if (kind === 'fuse') { s.fkind = 'diesel'; }
     else if (kind === 'diary') { s.tags = []; }
     else if (kind === 'crop') { s.purpose = D.settings.types.indexOf('fodder') > -1 && D.settings.types.length === 1 ? 'feed' : 'sale'; s.unit = 't'; s.planted = today(); s.date = undefined; s.lands = []; }
-    else if (kind === 'stock') { var an = animalTypes(); s.an = opts.an || an[0]; s.ev = D.stock.some(function (x) { return x.an === s.an; }) ? 'born' : 'count'; }
-    else if (kind === 'health') { s.type = opts.type || 'sick'; s.an = opts.an || animalTypes()[0]; }
+    else if (kind === 'stock') { var an = animalTypes(); s.an = opts.an || an[0]; s.ev = D.stock.some(function (x) { return x.an === s.an; }) ? 'born' : 'count'; if (opts.type) s.ev = opts.type; }
+    else if (kind === 'health') { s.type = opts.type || 'sick'; s.an = opts.an || animalTypes()[0]; if (opts.ref) { s.aid = opts.ref; s.who = M.animalName(opts.ref); if (s.type !== 'sick') s.n = '1'; } }
     else if (kind === 'camp') { s.ckind = 'camp'; s.date = undefined; }
     else if (kind === 'worker') { s.on = true; s.date = undefined; var lw = D.workers[D.workers.length - 1]; s.rate = lw ? numIn(lw.rate) : ''; }
     else if (kind === 'workday') { s.people = {}; s.paidNow = true; }
     else if (kind === 'cashmove') { s.ctype = opts.type || 'bank'; }
     else if (kind === 'op') { s.type = 'plough'; s.unit = 't'; s.camp = ''; }
-    else if (kind === 'machine') { s.mkind = 'veh'; s.date = undefined; }
+    else if (kind === 'machine') { s.mkind = 'veh'; s.munit = 'h'; s.date = undefined; }
     else if (kind === 'service') {
       s.stype = 'service'; s.mach = opts.mach || (D.machines.length === 1 ? D.machines[0].id : ''); s.toMoney = false; s.pay = lastPay('out'); s.vatIncl = true;
     }
@@ -1331,41 +1457,45 @@
   function openEdit(kind, id) {
     var x = D[COLL[kind]].filter(function (r) { return r.id === id; })[0];
     if (!x) return;
+    if (kind === 'bill' && x.inv) kind = 'invoice';
     var s = { kind: kind, id: id, date: x.date };
-    if (kind === 'money') Object.assign(s, { dir: x.dir, amt: numIn(x.amt), cat: x.cat, br: x.br || 'general', desc: x.desc, party: x.party, ref: x.ref, vatIncl: !!x.vat, pay: x.pay || '',
+    if (M.SPEC[kind]) M.initEdit(kind, s, x);
+    else if (kind === 'money') Object.assign(s, { dir: x.dir, amt: numIn(x.amt), cat: x.cat, br: x.br || 'general', desc: x.desc, party: x.party, ref: x.ref, vatIncl: !!x.vat, pay: x.pay || '',
       camp: x.camp || '', photo: x.photo || '', photoLater: !!x.photoLater });
     else if (kind === 'recur') Object.assign(s, { dir: x.dir, amt: numIn(x.amt), cat: x.cat, br: x.br || 'general', desc: x.desc, party: x.party, vatIncl: !!x.vatIncl, day: String(x.day), on: x.on !== false, camp: x.camp || '', pay: x.pay || '' });
     else if (kind === 'cashmove') Object.assign(s, { ctype: x.type, amt: numIn(x.amt), notes: x.notes });
     else if (kind === 'fuel') Object.assign(s, { fkind: x.kind, l: numIn(x.l), amt: numIn(x.amt), use: x.use, mach: x.mach, sup: x.sup, ref: x.ref, vatIncl: !!x.vat, pay: x.pay || '',
       photo: x.photo || '', photoLater: !!x.photoLater });
-    else if (kind === 'fuse') Object.assign(s, { fkind: x.kind, l: numIn(x.l), mach: x.mach, job: jobLabel(x.job), camp: x.camp || '', hrs: x.hrs || '', notes: x.notes });
+    else if (kind === 'fuse') Object.assign(s, { fkind: x.kind, l: numIn(x.l), mach: x.mach, job: jobLabel(x.job), camp: x.camp || '', hrs: x.hrs || '', ha: numIn(x.ha || ''), notes: x.notes });
     else if (kind === 'rain') Object.assign(s, { mm: numIn(x.mm), g: x.g });
     else if (kind === 'diary') Object.assign(s, { text: x.text, tags: (x.tags || []).slice() });
     else if (kind === 'crop') Object.assign(s, { field: x.field, lands: (x.lands || (x.camp ? [x.camp] : [])).slice(), crop: cropLabel(x.crop), purpose: x.purpose, ha: numIn(x.ha), planted: x.planted, harvest: x.harvest, yield: numIn(x.yield), unit: x.unit || 't', notes: x.notes, camp: x.camp || '' });
-    else if (kind === 'stock') Object.assign(s, { an: x.an, ev: x.ev, n: numIn(x.n), notes: x.notes, camp: x.camp || '' });
-    else if (kind === 'health') Object.assign(s, { type: x.type, an: x.an, who: x.who, problem: x.problem, product: x.product, batch: x.batch || '', n: numIn(x.n), wd: numIn(x.wd), next: x.next || '', notes: x.notes, healed: x.healed || '' });
+    else if (kind === 'stock') Object.assign(s, { an: x.an, ev: x.ev, n: numIn(x.n), notes: x.notes, camp: x.camp || '', from: x.from || '' });
+    else if (kind === 'health') Object.assign(s, { type: x.type, an: x.an, who: x.who, problem: x.problem, product: x.product, batch: x.batch || '', n: numIn(x.n), wd: numIn(x.wd), next: x.next || '', notes: x.notes, healed: x.healed || '', aid: x.aid || '' });
     else if (kind === 'camp') Object.assign(s, { name: x.name, ckind: x.kind, ha: numIn(x.ha), notes: x.notes,
-      btype: x.btype || '', cult: x.cult || '', root: x.root || '', pyear: x.pyear ? String(x.pyear) : '', trees: x.trees ? String(x.trees) : '' });
-    else if (kind === 'worker') Object.assign(s, { name: x.name, rate: numIn(x.rate), phone: x.phone, on: x.on !== false });
+      btype: x.btype || '', cult: x.cult || '', root: x.root || '', pyear: x.pyear ? String(x.pyear) : '', trees: x.trees ? String(x.trees) : '', geo: (x.geo || []).map(function (p) { return p.join(', '); }).join('\n') });
+    else if (kind === 'worker') Object.assign(s, { name: x.name, rate: numIn(x.rate), phone: x.phone, on: x.on !== false, leaveDays: numIn(x.leaveDays || '') });
     else if (kind === 'op') Object.assign(s, { camp: x.camp || '', type: x.type, ha: numIn(x.ha || ''), impl: x.impl || '', product: x.product || '', batch: x.batch || '',
-      rate: numIn(x.rate || ''), wd: numIn(x.wd || ''), qty: numIn(x.qty || ''), unit: x.unit || 't', notes: x.notes || '' });
-    else if (kind === 'machine') Object.assign(s, { name: x.name, mkind: x.mkind, model: x.model || '', reg: x.reg || '', year: x.year ? String(x.year) : '', notes: x.notes || '' });
+      rate: numIn(x.rate || ''), wd: numIn(x.wd || ''), qty: numIn(x.qty || ''), unit: x.unit || 't', notes: x.notes || '',
+      target: x.target || '', operator: x.operator || '', wind: numIn(x.wind || ''), temp: numIn(x.temp || ''), sky: x.sky || '', grade: x.grade || '', packhouse: x.packhouse || '' });
+    else if (kind === 'machine') Object.assign(s, { name: x.name, mkind: x.mkind, munit: x.munit || 'h', model: x.model || '', reg: x.reg || '', year: x.year ? String(x.year) : '', notes: x.notes || '' });
     else if (kind === 'service') {
       var sm = x.moneyId ? D.money.filter(function (m) { return m.id === x.moneyId; })[0] : null;
-      Object.assign(s, { mach: x.mach, stype: x.stype, desc: x.desc, meter: x.meter || '', party: x.party || '', cost: numIn(x.cost || ''), next: x.next || '', notes: x.notes || '',
+      Object.assign(s, { mach: x.mach, stype: x.stype, desc: x.desc, meter: x.meter || '', party: x.party || '', cost: numIn(x.cost || ''), next: x.next || '', nextM: numIn(x.nextM || ''), notes: x.notes || '',
         toMoney: !!sm, pay: sm ? sm.pay : lastPay('out'), vatIncl: sm ? !!sm.vat : true });
     }
     else if (kind === 'workday') {
       var ppl = {}; x.people.forEach(function (p) { ppl[p.w] = p.d; });
       Object.assign(s, { job: x.job, camp: x.camp || '', people: ppl, paidNow: x.people.every(function (p) { return p.paid; }) });
     }
+    if (kind === 'op' || kind === 'health' || kind === 'crop') Object.assign(s, { item: x.item || '', used: numIn(x.used || ''), usedOwn: !!x.used });
     openSub('form', s);
   }
 
   var FORMS = {};
   function formScreen() {
     var k = F.kind, h = '<div class="card form">';
-    h += FORMS[k]();
+    h += M.SPEC[k] ? M.form(k) : FORMS[k]();
     h += msg('err', F.err);
     h += '<div class="stack" style="margin-top:22px"><button class="primary" data-act="saveForm">' + esc(t('save')) + '</button>';
     if (F.id) h += confirmBtn('del', 'deleteForm', k === 'recur' ? t('delete_rule') : t('delete'), t('delete_again'));
@@ -1379,9 +1509,9 @@
   }
 
   // Slip photo block for money & fuel purchases
-  function photoBlock() {
+  function photoBlock(label) {
     if (useLS) return '';
-    var h = '<div class="fw"><label class="f">' + esc(t('slip_photo')) + '</label>';
+    var h = '<div class="fw"><label class="f">' + esc(label || t('slip_photo')) + '</label>';
     if (F.photoSrc && !F.photoRemoved) {
       h += '<div class="photo"><img src="' + F.photoSrc + '" alt="' + esc(t('slip_photo')) + '" data-act="viewPhoto"></div>' +
         '<div class="two" style="margin-top:8px"><label class="btn secondary small wide" for="camIn">' + ico(IC.cam, 18) + esc(t('retake')) + '</label>' +
@@ -1389,7 +1519,7 @@
     } else {
       h += '<div class="two"><label class="btn secondary" for="camIn">' + ico(IC.cam, 20) + esc(t('take_photo')) + '</label>' +
         '<label class="btn secondary" for="galIn">' + ico(IC.image, 20) + esc(t('choose_photo')) + '</label></div>' +
-        '<div style="margin-top:12px">' + check('photoLater', t('photo_later')) + '</div>';
+        (label ? '' : '<div style="margin-top:12px">' + check('photoLater', t('photo_later')) + '</div>');
     }
     h += '<input type="file" accept="image/*" capture="environment" id="camIn" class="hidden"><input type="file" accept="image/*" id="galIn" class="hidden">';
     return h + '</div>';
@@ -1466,6 +1596,7 @@
       fld(t('poured_into'), inp('mach', { max: 60, ph: t('poured_into_ph') }) + chips('mach', machines())) +
       fld(t('main_job'), inp('job', { max: 60, ph: t('main_job_ph') }) + chips('job', jobs));
     if (D.camps.length) h += fld(t('camp_land'), sel('camp', campOpts()));
+    if (D.settings.consump) h += fld(t('fuse_ha'), inp('ha', { mode: 'decimal', ph: t('optional') }));
     h += fld(t('hour_meter'), inp('hrs', { max: 12, mode: 'decimal', ph: t('optional') })) +
       fld(t('notes'), inp('notes', { max: 120, ph: t('optional') }));
     return h;
@@ -1504,7 +1635,7 @@
     if (F.field && !(F.lands || []).length) landFld += '<div class="hint">' + esc(t('old_field', { f: F.field })) + '</div>';
     var block = sprayBlocking(F.lands || [], F.harvest);
     return fld(t('crop'), inp('crop', { max: 50 }).replace('<input', '<input data-focus="1"') + chips('crop', list)) +
-      fld(t('lands'), landFld, lands.length ? esc(t('lands_hint')) : '') +
+      fld(t('lands'), landFld, lands.length ? esc(t('lands_hint')) : '') + M.storeFields(['seed']) +
       fld(t('purpose'), seg('purpose', [['sale', t('purpose_sale')], ['feed', t('purpose_feed')], ['both', t('purpose_both')]], 'wrap3')) +
       '<div class="two">' + fld(t('hectares'), inp('ha', { mode: 'decimal', ph: '0' })) + fld(t('planted'), inp('planted', { type: 'date' })) + '</div>' +
       '<div class="two">' + fld(t('harvested_date'), inp('harvest', { type: 'date' })) +
@@ -1528,7 +1659,7 @@
       var w = withdrawals().filter(function (x) { return x.h.an === F.an; })[0];
       if (w) h += msg('err', ico(IC.alert, 18) + ' ' + esc(t('withdrawal_warn', { p: w.h.product || t('ht_' + w.h.type).toLowerCase(), d: shortDate(w.until) })));
     }
-    if (F.ev === 'moved') h += D.camps.length ? fld(t('to_camp'), sel('camp', campOpts())) : msg('err', esc(t('no_camps_yet')));
+    if (F.ev === 'moved') h += D.camps.length ? fld(t('from_camp'), sel('from', campOpts()), esc(t('from_camp_hint'))) + fld(t('to_camp'), sel('camp', campOpts())) : msg('err', esc(t('no_camps_yet')));
     h += '<div class="two">' + fld(F.ev === 'count' ? t('total_now') : t('how_many'), inp('n', { mode: 'numeric', ph: '0', cls: 'money' }).replace('<input', '<input data-focus="1"')) +
       fld(t('date'), inp('date', { type: 'date' })) + '</div>' +
       fld(t('notes'), inp('notes', { max: 120, ph: t('stock_notes_ph') }));
@@ -1540,6 +1671,8 @@
     var h = '';
     if (!F.id || !sick) h += fld(t('what_kind'), seg('type', HEALTH_TYPES.map(function (k) { return [k, esc(t('ht_' + k))]; }), 'wrap3'));
     h += fld(t('animal'), seg('an', an.map(function (a) { return [a, esc(animalLabel(a))]; }), 'wrap3'));
+    var ind = D.animals.some(function (a) { return a.an === F.an; });
+    if (ind) h += fld(t('one_animal'), sel('aid', M.animalOpts(function (a) { return a.an === F.an; })(), true));
     if (sick) {
       h += fld(t('animal_who'), inp('who', { max: 60, ph: t('animal_who_ph') }).replace('<input', '<input data-focus="1"')) +
         fld(t('problem'), inp('problem', { max: 120, ph: t('problem_ph') }));
@@ -1547,7 +1680,7 @@
       h += fld(t('how_many_treated'), inp('n', { mode: 'numeric', ph: t('optional') })) +
         fld(t('which_animals'), inp('who', { max: 60, ph: t('which_animals_ph') }));
     }
-    h += fld(sick ? t('medicine_given') : t('product'), inp('product', { max: 60, ph: sick ? t('medicine_ph') : t('product_ph') }) + chips('product', prods)) +
+    h += fld(sick ? t('medicine_given') : t('product'), inp('product', { max: 60, ph: sick ? t('medicine_ph') : t('product_ph') }) + chips('product', prods)) + M.storeFields(['med']) +
       fld(t('batch_no'), inp('batch', { max: 40, ph: t('optional') })) +
       '<div class="two">' + fld(t('date'), inp('date', { type: 'date' })) + fld(t('withdrawal_days'), inp('wd', { mode: 'numeric', ph: '0' })) + '</div>' +
       '<div class="hint">' + esc(t('withdrawal_hint')) + '</div>' +
@@ -1575,12 +1708,12 @@
         '<div class="two">' + fld(t('plant_year'), inp('pyear', { mode: 'numeric', max: 4, ph: String(new Date().getFullYear()) }), age != null && age >= 0 ? esc(t('age_years', { n: age })) : '') +
         fld(t('trees_n'), inp('trees', { mode: 'numeric', ph: '0' })) + '</div>';
     }
-    return h + fld(t('notes'), area('notes', t('camp_notes_ph'), 3));
+    return h + M.cornersField() + fld(t('notes'), area('notes', t('camp_notes_ph'), 3));
   }
   function workerForm() {
     return fld(t('worker_name'), inp('name', { max: 60 }).replace('<input', '<input data-focus="1"')) +
       fld(t('day_rate'), inp('rate', { mode: 'decimal', ph: '0.00', cls: 'money' })) +
-      fld(t('phone'), inp('phone', { max: 20, mode: 'tel', ph: t('optional') })) +
+      fld(t('phone'), inp('phone', { max: 20, mode: 'tel', ph: t('optional') })) + fld(t('leave_year'), inp('leaveDays', { mode: 'decimal', ph: t('optional') })) +
       (F.id ? '<div style="margin-top:16px">' + check('on', t('still_works')) + '</div>' : '');
   }
   function workdayForm() {
@@ -1626,11 +1759,15 @@
       var prods = uniq(D.ops.filter(function (o) { return o.type === F.type; }).sort(byDateDesc).map(function (o) { return o.product; }), 8);
       h += fld(t(sp ? 'spray_product' : 'fert_product'), inp('product', { max: 60, ph: t(sp ? 'spray_product_ph' : 'fert_product_ph') }).replace('<input', '<input data-focus="1"') + chips('product', prods)) +
         fld(t('batch_no'), inp('batch', { max: 40, ph: t('optional') })) +
-        fld(t(sp ? 'rate_lha' : 'rate_kgha'), inp('rate', { mode: 'decimal', ph: '0' })) + '<div class="hint" id="live-total">' + opTotalHtml() + '</div>';
-      if (sp) h += fld(t('withholding_days'), inp('wd', { mode: 'numeric', ph: '0' }), esc(t('withholding_hint')));
+        fld(t(sp ? 'rate_lha' : 'rate_kgha'), inp('rate', { mode: 'decimal', ph: '0' })) + '<div class="hint" id="live-total">' + opTotalHtml() + '</div>' + M.storeFields([sp ? 'chem' : 'fert']);
+      if (sp) h += fld(t('target'), inp('target', { max: 80, ph: t('optional') })) +
+        fld(t('operator'), inp('operator', { max: 60, ph: t('optional') }) + chips('operator', uniq(D.ops.slice().sort(byDateDesc).map(function (o) { return o.operator; }).concat(D.workers.map(function (w) { return w.name; })), 6))) +
+        '<div class="two">' + fld(t('wind'), inp('wind', { mode: 'decimal', ph: t('optional') })) + fld(t('temp'), inp('temp', { mode: 'decimal', ph: t('optional') })) + '</div>' +
+        fld(t('sky'), inp('sky', { max: 60, ph: t('sky_ph') })) + fld(t('withholding_days'), inp('wd', { mode: 'numeric', ph: '0' }), esc(t('withholding_hint')));
     }
     if (F.type === 'harvest') {
-      h += fld(t('harvest_qty'), '<div class="yield">' + inp('qty', { mode: 'decimal', ph: '0' }) + sel('unit', UNITS.map(function (u) { return [u, t('unit_' + u)]; })) + '</div>');
+      h += fld(t('harvest_qty'), '<div class="yield">' + inp('qty', { mode: 'decimal', ph: '0' }) + sel('unit', UNITS.map(function (u) { return [u, t('unit_' + u)]; })) + '</div>') +
+        '<div class="two">' + fld(t('grade'), inp('grade', { max: 40, ph: t('grade_ph') })) + fld(t('packhouse'), inp('packhouse', { max: 60, ph: t('optional') })) + '</div>';
       var bl = sprayBlocking([F.camp], F.date);
       if (bl) h += msg('warn', ico(IC.alert, 18) + ' ' + esc(t('withhold_warn', { p: bl.product, s: shortDate(bl.date), d: shortDate(addDays(bl.date, bl.wd)) })));
     }
@@ -1645,6 +1782,7 @@
   function machineForm() {
     return fld(t('mach_name'), inp('name', { max: 60, ph: t('mach_name_ph') }).replace('<input', '<input data-focus="1"')) +
       fld(t('mach_kind'), seg('mkind', MACH_KINDS.map(function (k) { return [k, esc(t('mk_' + k))]; }), 'wrap3')) +
+      (F.mkind === 'impl' ? '' : fld(t('meter_unit'), seg('munit', [['h', esc(t('mu_h'))], ['km', esc(t('mu_km'))]]))) +
       '<div class="two">' + fld(t('model'), inp('model', { max: 60, ph: t('optional') })) + fld(t('year_made'), inp('year', { mode: 'numeric', max: 4, ph: t('optional') })) + '</div>' +
       fld(t('reg_no'), inp('reg', { max: 40, ph: t('optional') })) +
       fld(t('notes'), area('notes', t('optional'), 2));
@@ -1658,6 +1796,7 @@
       '<div class="two">' + fld(t('date'), inp('date', { type: 'date' })) + fld(t('meter'), inp('meter', { max: 20, mode: 'decimal', ph: t('optional') })) + '</div>' +
       fld(t('done_by'), inp('party', { max: 80, ph: t('optional') }) + chips('party', parties)) +
       '<div class="two">' + fld(t('cost_r'), inp('cost', { mode: 'decimal', ph: '0.00', cls: 'money' })) + fld(t('next_service'), inp('next', { type: 'date' })) + '</div>' +
+      fld(t('next_meter'), inp('nextM', { mode: 'decimal', ph: t('optional') })) +
       '<div style="margin-top:16px">' + check('toMoney', t('to_money')) + '</div>';
     if (F.toMoney) {
       h += '<div class="hint">' + esc(t('to_money_hint')) + '</div>' + fld(t('paid_how_out'), seg('pay', PAYS.map(function (p) { return [p, esc(t('pay_' + p))]; })));
@@ -1674,11 +1813,12 @@
     var k = F.kind, rec = { id: F.id || uid(), ts: Date.now() }, e = '';
     var old = F.id ? D[COLL[k]].filter(function (r) { return r.id === F.id; })[0] : null;
     if (old) rec.ts = old.ts || rec.ts;
-    if (['crop', 'camp', 'worker', 'recur', 'machine'].indexOf(k) < 0) { if (!F.date) e = t('err_date'); rec.date = F.date; }
+    if (['crop', 'camp', 'worker', 'recur', 'machine'].indexOf(k) < 0 && !(M.SPEC[k] && M.SPEC[k].nodate)) { if (!F.date) e = t('err_date'); rec.date = F.date; }
     var extra = [];   // follow-up records (e.g. wages paid)
     var dropMoney = '';   // a linked expense to remove (repair no longer recorded as an expense)
 
-    if (k === 'money' || k === 'recur') {
+    if (M.SPEC[k]) e = M.fill(k, rec, old) || e;
+    else if (k === 'money' || k === 'recur') {
       var a = num(F.amt);
       if (isNaN(a) || a <= 0) e = t('err_amount');
       var cat = F.cat;
@@ -1696,13 +1836,15 @@
       if (k === 'money') {
         Object.assign(rec, { ref: clean(F.ref, 40), vat: D.settings.vat ? vatOf(r2(a), !!F.vatIncl) : 0 });
         if (old && old.rid) rec.rid = old.rid;
-        if (old && old.wd) rec.wd = old.wd;
+        if (old && old.wd) { rec.wd = old.wd; if (D.workdays.some(function (w) { return w.id === old.wd; })) e = t('err_wd_money'); }
+        var bl = D.bills.filter(function (b) { return b.id === (old ? old.bill : F.bill); })[0];
+        if (bl && bl.dir === rec.dir) rec.bill = bl.id;
         if (old && old.svc) rec.svc = old.svc;
         if (old && old.bankOk && old.pay === rec.pay && old.amt === rec.amt) rec.bankOk = true;
       } else {
         var day = Math.max(1, Math.min(28, +F.day || 1)), cur = today().slice(0, 7);
         Object.assign(rec, { vatIncl: !!F.vatIncl, day: day, on: !!F.on,
-          last: old ? old.last : (day < new Date().getDate() ? cur : addMonths(cur, -1)) });
+          last: old && (old.on !== false || !F.on) ? old.last : (day < new Date().getDate() ? cur : addMonths(cur, -1)) });
       }
     } else if (k === 'fuel') {
       var l = num(F.l), amt = num(F.amt);
@@ -1722,7 +1864,9 @@
       if (isNaN(ul) || ul <= 0) e = t('err_litres');
       else if (!clean(F.mach)) e = t('err_mach');
       else if (!clean(F.job)) e = t('err_job');
-      Object.assign(rec, { kind: F.fkind, l: r2(ul), mach: clean(F.mach, 60), job: keyFor('job_', clean(F.job, 60)), camp: F.camp || '', hrs: clean(F.hrs, 12), notes: clean(F.notes, 120) });
+      var uha = String(F.ha || '').trim() ? num(F.ha) : 0;
+      if (!e && (isNaN(uha) || uha < 0)) e = t('err_ha');
+      Object.assign(rec, { ha: r2(uha || 0), kind: F.fkind, l: r2(ul), mach: clean(F.mach, 60), job: keyFor('job_', clean(F.job, 60)), camp: F.camp || '', hrs: clean(F.hrs, 12), notes: clean(F.notes, 120) });
     } else if (k === 'rain') {
       var mm = num(F.mm);
       if (isNaN(mm) || mm < 0 || mm > 1000) e = t('err_mm');
@@ -1743,21 +1887,26 @@
       var field = lands.length ? lands.map(campName).join(', ') : clean(F.field, 50);
       Object.assign(rec, { crop: keyFor('crop_', c), field: field, lands: lands, camp: lands[0] || (lands.length ? '' : F.camp || ''), purpose: F.purpose, ha: r2(ha || 0), planted: F.planted || '', harvest: F.harvest || '',
         yield: r2(y || 0), unit: F.unit || 't', notes: clean(F.notes, 500), date: F.planted || F.harvest || today() });
+      e = e || M.storeSave(rec);
     } else if (k === 'stock') {
       var n = num(F.n);
       if (isNaN(n) || n < 0 || n % 1 || (F.ev !== 'count' && n === 0)) e = t('err_count');
-      else if (F.ev === 'moved' && !F.camp) e = t('err_camp');
+      else if (F.ev === 'moved' && !F.camp && !F.from) e = t('err_move');
+      else if (F.ev === 'moved' && F.camp === F.from) e = t('err_move_same');
       Object.assign(rec, { an: F.an, ev: F.ev, n: n, notes: clean(F.notes, 120) });
-      if (F.ev === 'moved') rec.camp = F.camp;
+      if (F.ev === 'moved') { rec.camp = F.camp || ''; rec.from = F.from || ''; }
     } else if (k === 'health') {
       var hn = F.n ? num(F.n) : 0, wdays = F.wd ? num(F.wd) : 0;
+      var one = D.animals.filter(function (x) { return x.id === F.aid && x.an === F.an; })[0];
+      if (one && !clean(F.who)) F.who = M.animalName(one.id);
       if (!F.an) e = t('err_animal');
       else if (F.type === 'sick' && !clean(F.who)) e = t('err_who');
       else if (isNaN(hn) || hn < 0 || hn % 1) e = t('err_count');
       else if (isNaN(wdays) || wdays < 0 || wdays > 400) e = t('err_wd');
       else if (F.next && F.next < F.date) e = t('err_next');
       Object.assign(rec, { type: F.type, an: F.an, who: clean(F.who, 60), problem: F.type === 'sick' ? clean(F.problem, 120) : '', product: clean(F.product, 60), batch: clean(F.batch, 40),
-        n: F.type === 'sick' ? 1 : hn, wd: Math.round(wdays || 0), next: F.next || '', notes: clean(F.notes, 300), healed: old ? old.healed || '' : '' });
+        n: F.type === 'sick' ? 1 : hn, wd: Math.round(wdays || 0), next: F.next || '', notes: clean(F.notes, 300), healed: old ? old.healed || '' : '', aid: one ? one.id : '' });
+      e = e || M.storeSave(rec);
     } else if (k === 'camp') {
       var cn = clean(F.name, 50), cha = F.ha ? num(F.ha) : 0;
       if (!cn) e = t('err_camp_name');
@@ -1770,6 +1919,7 @@
         else if (!e && (isNaN(tn) || tn < 0 || tn % 1)) e = t('err_number');
         Object.assign(rec, { btype: F.btype || 'fruit', cult: clean(F.cult, 50), root: clean(F.root, 40), pyear: py || 0, trees: tn || 0 });
       }
+      e = e || M.cornersSave(rec);
     } else if (k === 'op') {
       var oha = F.ha ? num(F.ha) : 0, orate = F.rate ? num(F.rate) : 0, owd = F.wd ? num(F.wd) : 0, oqty = F.qty ? num(F.qty) : 0, oc = campById(F.camp);
       if (!oc) e = t('err_land');
@@ -1781,22 +1931,32 @@
       Object.assign(rec, { camp: F.camp || '', type: F.type, ha: r2(oha || 0), impl: TILL[F.type] ? clean(F.impl, 60) : '',
         product: prodOp ? clean(F.product, 60) : '', batch: prodOp ? clean(F.batch, 40) : '', rate: prodOp ? r2(orate || 0) : 0,
         wd: F.type === 'spray' ? Math.round(owd || 0) : 0, qty: F.type === 'harvest' ? r2(oqty || 0) : 0, unit: F.type === 'harvest' ? F.unit || 't' : '', notes: clean(F.notes, 300) });
+      if (F.type === 'spray') {
+        var wnd = String(F.wind || '').trim() ? num(F.wind) : 0, tmp = String(F.temp || '').trim() ? num(F.temp) : 0;
+        if (!e && (isNaN(wnd) || wnd < 0 || isNaN(tmp))) e = t('err_number');
+        Object.assign(rec, { target: clean(F.target, 80), operator: clean(F.operator, 60), wind: wnd, temp: tmp, sky: clean(F.sky, 60) });
+      }
+      if (F.type === 'harvest') Object.assign(rec, { grade: clean(F.grade, 40), packhouse: clean(F.packhouse, 60) });
+      e = e || M.storeSave(rec);
     } else if (k === 'machine') {
       var mn = clean(F.name, 60), my = F.year ? num(F.year) : 0;
       if (!mn) e = t('err_mach_name');
       else if (D.machines.some(function (x) { return x.id !== rec.id && x.name.toLowerCase() === mn.toLowerCase(); })) e = t('err_mach_dup');
       else if (isNaN(my) || (my && (my % 1 || my < 1900 || my > new Date().getFullYear() + 1))) e = t('err_year');
-      Object.assign(rec, { name: mn, mkind: F.mkind || 'veh', model: clean(F.model, 60), reg: clean(F.reg, 40), year: my || 0, notes: clean(F.notes, 300) });
+      // fuel is linked by the machine's name, so a new name must follow through
+      if (!e && old && old.name !== mn) D.fuse.concat(D.fuel).forEach(function (u) { if (String(u.mach || '').trim().toLowerCase() === old.name.toLowerCase()) u.mach = mn; });
+      Object.assign(rec, { name: mn, mkind: F.mkind || 'veh', munit: F.munit || 'h', model: clean(F.model, 60), reg: clean(F.reg, 40), year: my || 0, notes: clean(F.notes, 300) });
     } else if (k === 'service') {
-      var cost = F.cost ? num(F.cost) : 0;
+      var cost = F.cost ? num(F.cost) : 0, nextM = String(F.nextM || '').trim() ? num(F.nextM) : 0;
       if (!machineById(F.mach)) e = t('err_machine');
       else if (!clean(F.desc)) e = t('err_sv_what');
       else if (isNaN(cost) || cost < 0 || (F.toMoney && !(cost > 0))) e = t('err_amount');
       else if (F.toMoney && !F.pay) e = t('err_pay');
       else if (F.next && F.date && F.next < F.date) e = t('err_next');
+      else if (isNaN(nextM) || nextM < 0) e = t('err_number');
       var oldMid = old && old.moneyId && D.money.some(function (m) { return m.id === old.moneyId; }) ? old.moneyId : '';
       Object.assign(rec, { mach: F.mach, stype: F.stype || 'service', desc: clean(F.desc, 120), meter: clean(F.meter, 20), party: clean(F.party, 80),
-        cost: r2(cost || 0), next: F.next || '', notes: clean(F.notes, 300), moneyId: '' });
+        cost: r2(cost || 0), next: F.next || '', nextM: nextM || 0, notes: clean(F.notes, 300), moneyId: '' });
       if (!e && F.toMoney) {
         // the linked expense follows this record, so the two never disagree
         var om = oldMid ? D.money.filter(function (m) { return m.id === oldMid; })[0] : null;
@@ -1808,10 +1968,11 @@
         extra.push(['money', mm]);
       } else if (!e && oldMid) dropMoney = oldMid;
     } else if (k === 'worker') {
-      var rate = num(F.rate);
+      var rate = num(F.rate), ld = String(F.leaveDays || '').trim() ? num(F.leaveDays) : 0;
       if (!clean(F.name)) e = t('err_worker_name');
       else if (isNaN(rate) || rate <= 0) e = t('err_rate');
-      Object.assign(rec, { name: clean(F.name, 60), rate: r2(rate), phone: clean(F.phone, 20), on: F.id ? !!F.on : true });
+      else if (isNaN(ld) || ld < 0) e = t('err_number');
+      Object.assign(rec, { leaveDays: ld || 0, name: clean(F.name, 60), rate: r2(rate), phone: clean(F.phone, 20), on: F.id ? !!F.on : true });
     } else if (k === 'workday') {
       var ids = Object.keys(F.people || {}).filter(function (id) { return F.people[id] && workerById(id); });
       if (!ids.length) e = t('err_people');
@@ -1819,7 +1980,9 @@
       var locked = old && old.people.some(function (p) { return p.paid; });
       var people = ids.map(function (id) {
         var p0 = prev[id], w = workerById(id);
-        return { w: id, d: F.people[id], rate: p0 ? p0.rate : w.rate, paid: locked ? !!(p0 && p0.paid) : !!F.paidNow };
+        var pn = { w: id, d: F.people[id], rate: p0 ? p0.rate : w.rate, paid: locked ? !!(p0 && p0.paid) : !!F.paidNow };
+        if (p0 && p0.pm) pn.pm = p0.pm;
+        return pn;
       });
       Object.assign(rec, { job: clean(F.job, 80), camp: F.camp || '', people: people, moneyId: old ? old.moneyId || '' : '' });
       if (!e && !locked && F.paidNow) {
@@ -1834,7 +1997,7 @@
     if (e) { F.err = esc(e); render(); return; }
 
     // slip photo
-    if (k === 'money' || k === 'fuel') {
+    if (PHOTO_COLLS.indexOf(COLL[k]) > -1) {
       var oldPhoto = old ? old.photo || '' : '';
       rec.photo = F.photoRemoved ? '' : oldPhoto;
       if (F.newPhoto) {
@@ -1848,6 +2011,7 @@
     }
 
     upsert(COLL[k], rec);
+    M.afterSave(k, rec);
     extra.forEach(function (x) { upsert(COLL[x[0]], x[1]); });
     if (dropMoney) {
       var dm = D.money.filter(function (m) { return m.id === dropMoney; })[0];
@@ -1882,13 +2046,19 @@
     if (F.kind === 'worker' && D.workdays.some(function (d) { return d.people.some(function (p) { return p.w === F.id; }); })) {
       F.err = esc(t('err_worker_used')); return render();
     }
+    var linked = M.canDelete(F.kind, F.id);
+    if (!linked && F.kind === 'money' && x && x.wd && D.workdays.some(function (d) { return d.id === x.wd; })) linked = t('err_wd_money');
+    if (!linked && F.kind === 'workday' && x && x.people.some(function (p) { return p.pm; })) linked = t('err_wd_bulk');
+    if (linked) { F.err = esc(linked); return render(); }
     if (F.kind === 'machine' && D.services.some(function (s) { return s.mach === F.id; })) { F.err = esc(t('err_machine_used')); return render(); }
     if (confirmKey !== 'del') { confirmKey = 'del'; return render(); }
     D[coll] = D[coll].filter(function (r) { return r.id !== F.id; });
     if (x && x.photo) photoDel(x.photo);
     if ((F.kind === 'workday' || F.kind === 'service') && x && x.moneyId) D.money = D.money.filter(function (m) { return m.id !== x.moneyId; });
+    // the days this payment covered are owed again
+    if (F.kind === 'money') D.workdays.forEach(function (d) { d.people.forEach(function (p) { if (p.pm === F.id) { p.paid = false; delete p.pm; } }); });
     if (F.kind === 'camp') {
-      ['money', 'fuse', 'stock', 'crops', 'workdays', 'recur', 'ops'].forEach(function (k) { D[k].forEach(function (r) { if (r.camp === F.id) r.camp = ''; }); });
+      ['money', 'fuse', 'stock', 'crops', 'workdays', 'recur', 'ops', 'animals', 'tests'].forEach(function (k) { D[k].forEach(function (r) { if (r.camp === F.id) r.camp = ''; if (r.from === F.id) r.from = ''; }); });
       D.crops.forEach(function (c) { if (c.lands) c.lands = c.lands.filter(function (id) { return id !== F.id; }); });
     }
     save(); toast(t('deleted'));
@@ -1948,12 +2118,16 @@
         '<button class="secondary" data-act="sharePdf"' + (none ? ' disabled' : '') + '>' + ico(IC.share, 18) + esc(t('share_pdf')) + '</button></div>' : '') +
       '</div>' + (none ? '<p class="muted" style="margin:12px 0 0">' + esc(t('nothing_in_period')) + '</p>' : '') + '</div>';
 
+    h += '<div class="card"><button class="secondary" data-act="accPack"' + (none ? ' disabled' : '') + '>' + ico(IC.down) + esc(t('acc_pack')) + '</button><div class="hint">' + esc(t('acc_sub')) + '</div>' +
+      (s.ops.some(function (o) { return o.type === 'spray'; }) ? '<button class="secondary" style="margin-top:14px" data-act="sprayPdf">' + ico(IC.down) + esc(t('spray_pdf')) + '</button>' : '') + '</div>';
+
     h += '<div class="card"><strong>' + esc(t('backup')) + '</strong><p class="muted" style="margin:6px 0 14px">' + esc(t('backup_sub')) + '</p>' +
       '<div class="two"><button class="secondary" data-act="backup">' + esc(t('backup_now')) + '</button><button class="secondary" data-act="restorePick">' + esc(t('restore_backup')) + '</button></div>' +
       '<div class="muted" style="margin-top:10px">' + esc(D.settings.lastBackup ? t('backup_last', { d: shortDate(D.settings.lastBackup) }) : t('backup_never')) + '</div></div>';
     app.innerHTML = h;
   }
-  function hasAny(s) { return !!(D.cashmoves.length + s.money.length + s.fuel.length + s.rainL.length + s.diary.length + s.stock.length + s.crops.length + s.fuse.length + s.health.length + s.workdays.length + s.ops.length + s.services.length); }
+  function hasAny(s) { return !!(D.cashmoves.length + s.money.length + s.fuel.length + s.rainL.length + s.diary.length + s.stock.length + s.crops.length + s.fuse.length + s.health.length + s.workdays.length + s.ops.length + s.services.length) ||
+    ['breeds', 'weights', 'milk', 'imoves', 'tests', 'bills', 'leave', 'payslips'].some(function (k) { return D[k].some(function (r) { return inRange(r.date, F.from, F.to); }); }); }
   function photoMark(x) { return x.photo ? t('yes') : x.photoLater ? t('photo_later_short') : ''; }
   function cashSummary(from, to) {
     var x = { start: 0, rec: 0, spent: 0, banked: 0, drawn: 0, end: 0 }, seen = false;
@@ -1991,7 +2165,7 @@
     var flt = rflt(), s = summary(F.from, F.to, flt), vat = D.settings.vat, multiBr = D.settings.types.length > 1;
     var showCash = flt.pay === 'all' || flt.pay === 'cash', showBank = flt.pay !== 'cash';
     var sumRows = [];
-    var M = function (v) { return { v: r2(v), f: 'money' }; };
+    var mon = function (v) { return { v: r2(v), f: 'money' }; };
     sumRows.push({ c: [D.settings.farm || 'FarmLedger'], sec: true });
     sumRows.push([t('period'), periodText(F.from, F.to)]);
     if (filtered()) sumRows.push([t('rep_show'), filterText()]);
@@ -2001,40 +2175,40 @@
     if (flt.dir !== 'out') {
       sumRows.push([]);
       sumRows.push({ c: [t('income')], sec: true });
-      Object.keys(s.cin).sort().forEach(function (c) { sumRows.push([catLabel(c), M(s.cin[c])]); });
-      sumRows.push({ c: [t('total_income'), M(s.inT)], b: true });
-      payKeys(s.inPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), M(s.inPay[p])]); });
+      Object.keys(s.cin).sort().forEach(function (c) { sumRows.push([catLabel(c), mon(s.cin[c])]); });
+      sumRows.push({ c: [t('total_income'), mon(s.inT)], b: true });
+      payKeys(s.inPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), mon(s.inPay[p])]); });
     }
     if (flt.dir !== 'in') {
       sumRows.push([]);
       sumRows.push({ c: [t('expenses')], sec: true });
-      Object.keys(s.cout).sort().forEach(function (c) { sumRows.push([catLabel(c), M(s.cout[c])]); });
-      if (s.dAmt) sumRows.push([t('fuel_diesel'), M(s.dAmt)]);
-      if (s.pAmt) sumRows.push([t('fuel_petrol'), M(s.pAmt)]);
-      sumRows.push({ c: [t('total_expenses'), M(s.outAll)], b: true });
-      payKeys(s.outPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), M(s.outPay[p])]); });
+      Object.keys(s.cout).sort().forEach(function (c) { sumRows.push([catLabel(c), mon(s.cout[c])]); });
+      if (s.dAmt) sumRows.push([t('fuel_diesel'), mon(s.dAmt)]);
+      if (s.pAmt) sumRows.push([t('fuel_petrol'), mon(s.pAmt)]);
+      sumRows.push({ c: [t('total_expenses'), mon(s.outAll)], b: true });
+      payKeys(s.outPay).forEach(function (p) { sumRows.push(['   ' + t('of_which', { p: payLow(p) }), mon(s.outPay[p])]); });
     }
     if (flt.dir === 'all') {
       sumRows.push([]);
-      sumRows.push({ c: [t('net'), M(s.net)], b: true });
+      sumRows.push({ c: [t('net'), mon(s.net)], b: true });
     }
     if (multiBr) {
       sumRows.push([]);
       sumRows.push({ c: [t('by_branch')], sec: true });
-      Object.keys(s.br).forEach(function (b) { sumRows.push([branchLabel(b) + ' – ' + t('income').toLowerCase(), M(s.br[b]['in'])], [branchLabel(b) + ' – ' + t('expenses').toLowerCase(), M(s.br[b].out)]); });
-      if (s.fuelT) sumRows.push([t('fuel_all_branches'), M(s.fuelT)]);
+      Object.keys(s.br).forEach(function (b) { sumRows.push([branchLabel(b) + ' – ' + t('income').toLowerCase(), mon(s.br[b]['in'])], [branchLabel(b) + ' – ' + t('expenses').toLowerCase(), mon(s.br[b].out)]); });
+      if (s.fuelT) sumRows.push([t('fuel_all_branches'), mon(s.fuelT)]);
     }
     if (vat) {
       sumRows.push([]);
       sumRows.push({ c: [t('vat')], sec: true });
-      sumRows.push([t('vat_out'), M(s.vatOut)], [t('vat_in'), M(s.vatIn)], { c: [t('vat_net'), M(s.vatOut - s.vatIn)], b: true });
+      sumRows.push([t('vat_out'), mon(s.vatOut)], [t('vat_in'), mon(s.vatIn)], { c: [t('vat_net'), mon(s.vatOut - s.vatIn)], b: true });
     }
     var cs = cashSummary(F.from, F.to);
     if (showCash) {
       sumRows.push([]);
       sumRows.push({ c: [t('cash_tracker')], sec: true });
-      sumRows.push([t('cash_start'), M(cs.start)], [t('cash_received'), M(cs.rec)], [t('cash_spent'), M(cs.spent)], [t('cash_banked'), M(cs.banked)], [t('cash_drawn'), M(cs.drawn)],
-        { c: [t('cash_end'), M(cs.end)], b: true });
+      sumRows.push([t('cash_start'), mon(cs.start)], [t('cash_received'), mon(cs.rec)], [t('cash_spent'), mon(cs.spent)], [t('cash_banked'), mon(cs.banked)], [t('cash_drawn'), mon(cs.drawn)],
+        { c: [t('cash_end'), mon(cs.end)], b: true });
     }
     sumRows.push([]);
     sumRows.push({ c: [t('tab_fuel')], sec: true });
@@ -2137,10 +2311,11 @@
     if (s.ops.length) {
       sheets.push({ name: t('sheet_ops'), cols: [{ h: t('date'), w: 12, f: 'date' }, { h: t('op_land'), w: 18 }, { h: t('op_what'), w: 16 }, { h: t('hectares'), w: 10, f: 'num2' },
         { h: t('implement'), w: 20 }, { h: t('product'), w: 22 }, { h: t('batch_no'), w: 16 }, { h: 'L/ha · kg/ha', w: 12, f: 'num2' }, { h: t('withhold_until_col'), w: 14, f: 'date' },
-        { h: t('harvest_qty'), w: 12, f: 'num2' }, { h: t('unit'), w: 8 }, { h: t('notes'), w: 30, f: 'wrap' }],
+        { h: t('harvest_qty'), w: 12, f: 'num2' }, { h: t('unit'), w: 8 }, { h: t('grade'), w: 14 }, { h: t('packhouse'), w: 18 }, { h: t('target'), w: 20 }, { h: t('operator'), w: 16 },
+        { h: t('wind'), w: 10, f: 'num2' }, { h: t('temp'), w: 10, f: 'num2' }, { h: t('sky'), w: 14 }, { h: t('notes'), w: 30, f: 'wrap' }],
         rows: s.ops.map(function (o) {
           return [o.date, campName(o.camp), opLabel(o.type), o.ha || null, o.impl, o.product, o.batch, o.rate || null, o.wd ? addDays(o.date, o.wd) : '',
-            o.qty || null, o.qty ? t('unit_' + (o.unit || 't')) : '', o.notes];
+            o.qty || null, o.qty ? t('unit_' + (o.unit || 't')) : '', o.grade || '', o.packhouse || '', o.target || '', o.operator || '', o.wind || null, o.temp || null, o.sky || '', o.notes];
         }) });
     }
     if (s.services.length) {
@@ -2163,7 +2338,7 @@
           return [c.name, t('ck_' + c.kind), c.ha || null, x.inT, x.outT, c.ha ? r2(x.outT / c.ha) : null, x.fuseL, x.rainN ? x.rain : null, c.notes];
         }) });
     }
-    return FX.xlsx(sheets);
+    return FX.xlsx(sheets.concat(M.sheets(F.from, F.to, !filtered())));
   }
 
   function buildPdf() {
@@ -2285,7 +2460,7 @@
         s.ops.map(function (o) {
           return [shortDate(o.date), campName(o.camp), opLabel(o.type), o.ha ? fmtNum(o.ha, o.ha % 1 ? 1 : 0) : '',
             [o.impl, o.product, o.batch ? t('batch_short', { b: o.batch }) : '', o.rate ? fmtNum(o.rate, o.rate % 1 ? 1 : 0) + (o.type === 'fert' ? ' kg/ha' : ' L/ha') : '',
-              o.qty ? fmtNum(o.qty, o.qty % 1 ? 1 : 0) + ' ' + t('unit_' + (o.unit || 't')) : '', o.notes].filter(Boolean).join(' · '),
+              o.qty ? fmtNum(o.qty, o.qty % 1 ? 1 : 0) + ' ' + t('unit_' + (o.unit || 't')) : '', o.grade, o.packhouse, o.target, o.operator, o.notes].filter(Boolean).join(' · '),
             o.wd ? shortDate(addDays(o.date, o.wd)) : ''];
         }), { size: 8 });
     }
@@ -2340,6 +2515,15 @@
       toast(t('export_failed') + ' ' + e.message);
     }
   }
+  // The accountant always gets the whole period, whatever filter is on the screen
+  function accPack() {
+    var f = { rdir: F.rdir, rpay: F.rpay };
+    try {
+      F.rdir = F.rpay = 'all';
+      M.accountantPack(F.from, F.to, buildExcel(), buildPdf(), fileBase());
+    } catch (e) { console.error(e); toast(t('export_failed') + ' ' + e.message); }
+    Object.assign(F, f);
+  }
   var canShare = (function () {
     try {
       var probe = new File([new Blob(['x'])], 'x.pdf', { type: 'application/pdf' });
@@ -2360,8 +2544,7 @@
   }
   function backup() {
     var name = 'FarmLedger backup ' + (D.settings.farm || '').replace(/[\\\/:*?"<>|]+/g, ' ').trim() + ' ' + today() + '.json';
-    var used = {};
-    D.money.concat(D.fuel).forEach(function (x) { if (x.photo) used[x.photo] = 1; });
+    var used = photoIds([D]);
     var getPhotos = useLS || !Object.keys(used).length ? Promise.resolve({}) : photoAll();
     getPhotos.then(function (all) {
       var ids = Object.keys(all).filter(function (k) { return used[k]; });
@@ -2386,46 +2569,58 @@
     var input = document.getElementById('restoreFile');
     input.value = ''; input.click();
   }
-  var pendingRestore = null, pendingPhotos = {};
+  var pendingRestore = null, pendingPhotos = {}, pendingBad = 0;
   function restoreFile(file) {
     if (!file) return;
     var reader = new FileReader();
     reader.onload = function () {
       var d;
       try { d = JSON.parse(reader.result); } catch (e) { d = null; }
-      if (!d || d.app !== 'FarmLedger' || !d.settings) { toast(t('restore_bad')); return; }
-      var photos = d.photos || {};
+      if (!d || d.app !== 'FarmLedger' || !d.settings || typeof d.settings !== 'object') { toast(t('restore_bad')); return; }
+      if (d.v > DATA_V) { toast(t('restore_newer')); return; }
+      var photos = d.photos && typeof d.photos === 'object' ? d.photos : {};
       delete d.photos;
+      LISTS.forEach(function (k) { if (d[k] === undefined) d[k] = []; });   // older backups have fewer lists
+      pendingBad = FL_PURE.cleanRecords(d, LISTS);
       pendingRestore = normalise(d);
       pendingPhotos = photos;
       var n = LISTS.reduce(function (s2, k) { return s2 + pendingRestore[k].length; }, 0);
       if (!D.settings.setup || totalEntries() === 0) return applyRestore();
-      openSub('settings', { restoreN: n, restoreFarm: pendingRestore.settings.farm });
+      openSub('settings', { restoreN: n, restoreFarm: pendingRestore.settings.farm, restoreBad: pendingBad });
       var el = document.getElementById('restoreBox');
       if (el) el.scrollIntoView({ block: 'center' });
     };
     reader.readAsText(file);
   }
+  // Photos first, then the new records and a safety copy of the old ones in one transaction
   function applyRestore() {
     if (!pendingRestore) return;
-    D = pendingRestore; pendingRestore = null;
-    D.settings.setup = true;
-    var photos = pendingPhotos; pendingPhotos = {};
-    photoUrls = {};
-    // Write the backup's photos, then delete only photos the restored data no longer uses.
-    // A photo missing from the backup but still on this device is kept, not wiped.
-    var keep = {};
-    D.money.concat(D.fuel).forEach(function (x) { if (x.photo) keep[x.photo] = 1; });
+    var next = pendingRestore, photos = pendingPhotos, badN = pendingBad, had = totalEntries() > 0, older = {};
+    pendingRestore = null; pendingPhotos = {};
+    next.settings.setup = true;
     var ph = useLS ? Promise.resolve() : Promise.all(Object.keys(photos).map(function (k) {
       var b = dataUrlToBlob(photos[k]); return b ? photoPut(k, b) : null;
-    })).then(function () {
-      return photoTx('readonly', function (st) { return st.getAllKeys(); });
-    }).then(function (keys) {
-      return Promise.all((keys || []).filter(function (k) { return !keep[k]; }).map(photoDel));
-    }).catch(function () { toast(t('err_photo_save')); });
-    Promise.all([save(), ph]).then(function () { toast(t('restored')); });
-    if (history.state && history.state.sub) history.back();
-    showTab('home');
+    })).catch(function () { toast(t('err_photo_save')); });
+    ph.then(function () { return kvGet(undoKey()); }).then(function (u) {
+      older = photoIds([u && u.d]);
+      return kvPut([[undoKey(), had ? { date: today(), d: JSON.parse(JSON.stringify(D)) } : undefined], [dataKey(), next]]);
+    }).then(function () {
+      undoDate = had ? today() : '';
+      D = next; photoUrls = {};
+      goHome();
+      save().then(function (ok) { if (ok) toast(badN ? t('restored') + ' ' + t('restore_badn', { n: badN }) : t('restored')); });
+      dropPhotos(older);   // photos only the previous safety copy still used
+    }).catch(function () { toast(t('undo_fail')); });
+  }
+  // Swaps the records and the safety copy, so undoing can itself be undone
+  function undoRestore() {
+    kvGet(undoKey()).then(function (u) {
+      if (!u || !u.d) return;
+      return kvPut([[undoKey(), { date: today(), d: JSON.parse(JSON.stringify(D)) }], [dataKey(), u.d]]).then(function () {
+        undoDate = today(); D = normalise(u.d); photoUrls = {};
+        goHome(); save(); toast(t('undone'));
+      });
+    }).catch(function () { toast(t('undo_fail')); });
   }
 
   /* Calendar reminder -------------------------------------------------- */
@@ -2451,12 +2646,12 @@
   function settingsScreen() {
     var s = D.settings;
     if (!F.loaded) Object.assign(F, { loaded: 1, lang: s.lang, farm: s.farm, owner: s.owner, types: s.types.slice(), vat: s.vat, vatNo: s.vatNo, vatRate: numIn(s.vatRate),
-      yearEnd: String(s.yearEnd), rainStart: String(s.rainStart), remind: s.remind, remindTime: s.remindTime });
+      yearEnd: String(s.yearEnd), rainStart: String(s.rainStart), remind: s.remind, remindTime: s.remindTime }), M.loadSettings(F);
     var months = []; for (var m = 1; m <= 12; m++) months.push([String(m), monthName(m)]);
     var h = '';
     if (F.restoreN != null) {
       h += '<div class="card warnc" id="restoreBox"><div class="grow"><strong>' + esc(t('restore_confirm_title')) + '</strong><div class="muted">' +
-        esc(t('restore_confirm', { n: F.restoreN, farm: F.restoreFarm || '–' })) + '</div>' +
+        esc(t('restore_confirm', { n: F.restoreN, farm: F.restoreFarm || '–' })) + (F.restoreBad ? ' ' + esc(t('restore_badn', { n: F.restoreBad })) : '') + '</div>' +
         '<div class="two" style="margin-top:12px"><button class="primary" data-act="applyRestore">' + esc(t('restore_yes')) + '</button><button class="secondary" data-act="cancelRestore">' + esc(t('cancel')) + '</button></div></div></div>';
     }
     h += '<div class="card"><strong>' + esc(t('farm')) + '</strong>' +
@@ -2473,8 +2668,8 @@
       fld(t('remind_time'), inp('remindTime', { type: 'time' })) +
       '<p class="muted" style="margin:12px 0">' + esc(t('remind_calendar_sub')) + '</p>' +
       '<div class="two"><button class="secondary" data-act="icsGoogle">' + esc(t('remind_google')) + '</button><button class="secondary" data-act="icsFile">' + esc(t('remind_ics')) + '</button></div></div>';
-    h += msg('err', F.err);
-    h += '<div class="stack"><button class="primary" data-act="saveSettings">' + esc(t('save')) + '</button></div>';
+    h += M.settingsTop() + msg('err', F.err);
+    h += '<div class="stack" style="margin-bottom:14px"><button class="primary" data-act="saveSettings">' + esc(t('save')) + '</button></div>' + M.settingsCards();
 
     var cats = (s.cats['in'] || []).map(function (n) { return ['in', n]; }).concat((s.cats.out || []).map(function (n) { return ['out', n]; }));
     if (cats.length) {
@@ -2485,8 +2680,10 @@
     }
     h += '<div class="card" style="margin-top:14px"><strong>' + esc(t('backup')) + '</strong><p class="muted" style="margin:6px 0 14px">' + esc(t('backup_sub')) + '</p>' +
       '<div class="two"><button class="secondary" data-act="backup">' + esc(t('backup_now')) + '</button><button class="secondary" data-act="restorePick">' + esc(t('restore_backup')) + '</button></div>' +
-      '<div class="muted" style="margin-top:10px">' + esc(s.lastBackup ? t('backup_last', { d: shortDate(s.lastBackup) }) : t('backup_never')) + '</div></div>';
-    h += '<div class="card"><strong>' + esc(t('danger')) + '</strong><p class="muted" style="margin:6px 0 8px">' + esc(t('wipe_sub')) + '</p>' +
+      '<div class="muted" style="margin-top:10px">' + esc(s.lastBackup ? t('backup_last', { d: shortDate(s.lastBackup) }) : t('backup_never')) + '</div>' +
+      (useLS || persisted != null ? '<div class="hint">' + esc(t(useLS ? 'store_ls' : persisted ? 'store_ok' : 'store_risk')) + '</div>' : '') +
+      (undoDate ? '<div class="hint" style="margin-top:14px">' + esc(t('undo_sub', { d: shortDate(undoDate) })) + '</div>' + confirmBtn('undo', 'undoRestore', t('undo_restore'), t('undo_again')) : '') + '</div>';
+    h += '<div class="card"><strong>' + esc(t('danger')) + '</strong><p class="muted" style="margin:6px 0 8px">' + esc(t(FARMS.list.length > 1 ? 'farm_wipe_sub' : 'wipe_sub')) + '</p>' +
       confirmBtn('wipe', 'wipe', t('wipe'), t('wipe_again')) + '</div>';
     h += '<p class="muted center foot">FarmLedger ' + VERSION + ' · ' + esc(t('stored_here')) + '</p>';
     app.innerHTML = h;
@@ -2498,6 +2695,7 @@
     var s = D.settings;
     Object.assign(s, { lang: F.lang, farm: clean(F.farm, 60), owner: clean(F.owner, 60), types: F.types.slice(), vat: !!F.vat, vatNo: clean(F.vatNo, 20),
       vatRate: F.vat ? rate : s.vatRate, yearEnd: +F.yearEnd, rainStart: +F.rainStart, remind: !!F.remind, remindTime: F.remindTime || '18:00' });
+    M.saveSettings(F);
     save().then(function (ok) { if (ok) toast(t('saved')); }); closeSub();
   }
 
@@ -2511,6 +2709,7 @@
       if ((k === 'amt' || k === 'l') && (el = document.getElementById('live-ppl'))) el.innerHTML = pplLine(num(F.l), amtN);
       if (k === 'l' && F.kind === 'fuse' && (el = document.getElementById('live-stock'))) el.innerHTML = fuseStockHtml();
       if ((k === 'rate' || k === 'ha') && F.kind === 'op' && (el = document.getElementById('live-total'))) el.innerHTML = opTotalHtml();
+      M.live(k);
     }
     if (V === 'reports' && (k === 'from' || k === 'to')) {
       F.preset = -1;
@@ -2523,6 +2722,7 @@
   }
   document.addEventListener('input', function (e) {
     var el = e.target;
+    if (M && M.input(el)) return;
     if (el.id === 'dsearch') {
       LS.diary.q = el.value;
       var pos = el.selectionStart;
@@ -2553,7 +2753,9 @@
     else F[k] = el.value;
     if (k === 'cat' && F.kind === 'money' && F.cat !== '__new' && !F.id) F.vatIncl = !NO_VAT_DEFAULT[F.cat];
     // re-check the spray withholding warning when the harvest date or land changes
-    if (k === 'camp' && F.kind === 'op') { var oc = campById(F.camp); if (oc && oc.ha) F.ha = numIn(oc.ha); }
+    if (k === 'camp' && F.kind === 'op') { var oc = campById(F.camp); if (oc && oc.ha) { F.ha = numIn(oc.ha); M.live('ha'); } }
+    if (k === 'item' && !M.SPEC[F.kind]) M.storePicked();
+    if (k === 'aid' && F.kind === 'health') { F.who = F.aid ? M.animalName(F.aid) : ''; if (F.aid && F.type !== 'sick') F.n = '1'; }
     if ((k === 'harvest' && F.kind === 'crop') || ((k === 'date' || k === 'camp') && F.kind === 'op')) return render();
     if (el.getAttribute('data-rr')) render();
     else liveUpdate(k);
@@ -2586,13 +2788,13 @@
     if (!btn || btn.disabled) return;
     if (btn.tagName === 'A') e.preventDefault();
     var act = btn.getAttribute('data-act');
-    var keepConfirm = act === 'deleteForm' || act === 'wipe' || act === 'delCat' || act === 'payWorker';
+    var keepConfirm = act === 'deleteForm' || act === 'wipe' || act === 'delCat' || act === 'payWorker' || act === 'undoRestore' || act === 'demoEnd';
     if (!keepConfirm) confirmKey = '';
     switch (act) {
       case 'tab': if (!isTab(V) && history.state && history.state.sub) { TAB = btn.getAttribute('data-tab'); history.back(); } else showTab(btn.getAttribute('data-tab')); break;
       case 'close': closeSub(); break;
       case 'new':
-        openNew(btn.getAttribute('data-kind'), { dir: btn.getAttribute('data-dir'), an: btn.getAttribute('data-an'), type: btn.getAttribute('data-type'), mach: btn.getAttribute('data-mach') });
+        openNew(btn.getAttribute('data-kind'), { dir: btn.getAttribute('data-dir'), an: btn.getAttribute('data-an'), type: btn.getAttribute('data-type'), mach: btn.getAttribute('data-mach'), ref: btn.getAttribute('data-ref') });
         if (btn.getAttribute('data-pay') && F) { F.pay = btn.getAttribute('data-pay'); render(); }
         break;
       case 'campNew': openNew(btn.getAttribute('data-kind'), { camp: btn.getAttribute('data-id'), dir: 'out' }); break;
@@ -2639,7 +2841,13 @@
       case 'pdf': exportFile('pdf'); break;
       case 'shareXls': exportFile('xlsx', true); break;
       case 'sharePdf': exportFile('pdf', true); break;
-      case 'backup': backup(); break;
+      case 'backup': if (M.locked()) { toast(t('pin_first')); openSub('settings', {}); } else backup(); break;   // a backup holds every amount
+      case 'accPack': accPack(); break;
+      case 'undoRestore': if (confirmKey !== 'undo') { confirmKey = 'undo'; return render(); } undoRestore(); break;
+      case 'farmOpen': openFarm(btn.getAttribute('data-id')); break;
+      case 'farmAdd': addFarm(); break;
+      case 'demoStart': D = normalise(M.demo(D)); save(); goHome(); break;
+      case 'demoEnd': if (confirmKey !== 'demo') { confirmKey = 'demo'; return render(); } wipeFarm(); break;
       case 'restorePick': restorePick(); break;
       case 'applyRestore': applyRestore(); break;
       case 'cancelRestore': pendingRestore = null; F.restoreN = null; render(); break;
@@ -2653,10 +2861,9 @@
         confirmKey = ''; save(); render(); break;
       case 'wipe':
         if (confirmKey !== 'wipe') { confirmKey = 'wipe'; return render(); }
-        D = blank(); save(); photoClear(); photoUrls = {}; confirmKey = '';
-        if (history.state && history.state.sub) history.back();
-        F = null; V = 'home'; TAB = 'home'; render(); break;
+        wipeFarm(); break;
       case 'install': doInstall(); break;
+      default: M.act(act, btn);
     }
   });
 
@@ -2699,12 +2906,21 @@
   /* ================================================================ */
   /* Start                                                             */
   /* ================================================================ */
+  M = window.FL_MORE({
+    get D() { return D; }, get F() { return F; }, get V() { return V; }, app: app, IC: IC,
+    t: t, esc: esc, num: num, r2: r2, fmtR: fmtR, fmtL: fmtL, fmtNum: fmtNum, numIn: numIn, today: today, parseD: parseD, addDays: addDays, addMonths: addMonths,
+    shortDate: shortDate, niceDate: niceDate, monthName: monthName, ymLabel: ymLabel, clean: clean, uniq: uniq, uid: uid, inRange: inRange, byDateDesc: byDateDesc, byDateAsc: byDateAsc,
+    ico: ico, fld: fld, inp: inp, area: area, sel: sel, seg: seg, chips: chips, check: check, msg: msg, stat: stat, photoBlock: photoBlock, photoGet: photoGet, itemHtml: itemHtml,
+    animalLabel: animalLabel, animalTypes: animalTypes, hasAnimals: hasAnimals, campById: campById, campName: campName, campLabel: campLabel, campOpts: campOpts, campStats: campStats, landsHa: landsHa,
+    workerName: workerName, opLabel: opLabel, cropLabel: cropLabel, catLabel: catLabel, catsFor: catsFor, taxYear: taxYear, periodText: periodText, summary: summary,
+    farms: function () { return FARMS; }, eraseAll: eraseAll, deliver: deliver, toast: toast, save: save, render: render, openNew: openNew, openSub: openSub, closeSub: closeSub
+  });
   loadData().then(function (d) {
     D = normalise(d);
     history.replaceState({ root: 1 }, '');
     if (D.settings.setup) runRecurring();
     render();
-  });
+  }).catch(function (e) { console.error(e); D = null; crash('crash_load'); });
 
   // for automated tests only
   window.__FL = { get: function () { return D; } };
